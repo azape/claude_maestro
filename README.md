@@ -18,7 +18,9 @@ No terminal, onde o campo de mensagem é visível ao mod, a sugestão também ap
 
 Cada modelo aparece como um cartão com cor, custo e a aderência à tarefa. No app desktop o cartão inteiro é clicável e acende ao passar o mouse (depois de um clique, as setas e o Enter também funcionam). No terminal, o nome no cartão é o botão. Os quatro modelos (Haiku 5.5, Sonnet 5.5, Opus 5.5 e Fable 5.1) aceitam os cinco níveis de esforço: low, medium, high, xhigh e max.
 
-**Ultracode** não é um nível de esforço: é uma chave da sessão que faz o Claude orquestrar fluxos de trabalho em tarefas grandes, em qualquer nível. O botão roda `/effort ultracode` (ou `off`) na sessão. Vale para a conversa principal, não para agentes em paralelo, que não usam fluxos de trabalho. Se você alternar pelo seletor do app, o botão do Maestro não fica sabendo.
+**Ultracode** é o sexto degrau do esforço, depois do max, como no seletor do próprio app: escolhido para uma tarefa, ela roda em xhigh com fluxos de trabalho orquestrados. Por baixo, o Ultracode é uma chave da sessão que só o `/effort` altera; o Maestro a liga ou desliga antes de cada tarefa na conversa, só quando o estado precisa mudar, e essas linhas não aparecem na conversa. Agentes em paralelo não usam fluxos de trabalho, então lá o Ultracode vira xhigh. Se o Ultracode não estiver disponível (exige "dynamic workflows" ligado em /config), a tarefa segue em xhigh e um aviso explica.
+
+O rodapé mostra em frase o que está acontecendo, por exemplo "Respondendo com Opus 5.5, esforço high" e, depois, "Última resposta com Opus 5.5, esforço high".
 
 ### Rodar em
 

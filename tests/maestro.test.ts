@@ -256,29 +256,120 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
   await ui.unmount()
 })
 
-test('todos os modelos oferecem os cinco níveis, e o Ultracode alterna a chave da sessão', async ($, on) => {
+test('todos os modelos oferecem os cinco níveis e o Ultracode como sexto degrau', async ($, on) => {
   engine(on)
   mock.clock(on)
-  const commands: string[] = []
-  on('command.run', ($, e) => {
-    commands.push(`/${e.command} ${e.args}`.trim())
-    return { text: '' }
-  })
   await startSession($)
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND() })
     for (const m of ['haiku', 'sonnet', 'opus', 'fable']) {
       await pickCard(ui as never, m)
       expect(await selected(ui as unknown as Ui)).toBe(m)
-      for (const ef of ['low', 'medium', 'high', 'xhigh', 'max']) expect(await ui.find({ key: `e-${ef}` })).toBeDefined()
+      for (const ef of ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode']) expect(await ui.find({ key: `e-${ef}` })).toBeDefined()
     }
+    await ui.press({ key: 'e-ultracode' })
+    expect((await ui.find({ key: 'e-ultracode' }))?.props.variant).toBe('primary')
+    expect((await ui.find({ key: 'e-xhigh' }))?.props.variant).toBeUndefined()
+    await ui.press({ key: 'e-high' })
+    expect((await ui.find({ key: 'e-ultracode' }))?.props.variant).toBeUndefined()
     await ui.unmount()
   }
+})
+
+test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as linhas do /effort somem', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const commands: string[] = []
+  on('command.run', ($, e) => {
+    commands.push(`/${e.command} ${e.args}`.trim())
+    return { text: e.args === 'ultracode' ? 'Ultracode on. Effort stays medium.' : 'Ultracode off. Effort stays medium.' }
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  const steps: string[] = []
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startSession($)
   const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
-  await ui.press({ key: 'ultra' })
-  expect((await ui.find({ key: 'ultra' }))?.props.label).toBe('Ultracode ✓')
-  await ui.press({ key: 'ultra' })
+
+  const run = async (text: string, turnId: string) => {
+    await $.prompt.submit({ text, origin: SDK, wait: false })
+    await clock.settle()
+    return text
+  }
+
+  // 1ª tarefa com Ultracode: nada roda antes de enviar
+  await run(REFACTOR, 'u1')
+  await pickCard(ui as never, 'opus')
+  await ui.press({ key: 'e-ultracode' })
+  expect(commands).toEqual([])
+  await ui.press({ key: 'send-now' })
+  expect(commands).toEqual(['/effort ultracode'])
+  const t1 = await $.turn.start({ text: REFACTOR, turnId: 'u1' })
+  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[0]).toBe('claude-opus-5-5/xhigh')
+  await $.turn.complete({ turnId: t1.turnId, answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
+
+  // as linhas do /effort que o Maestro disparou ficam fora da conversa
+  const user = await $.ui.mount({
+    plugin: 'maestro',
+    surface: 'desktop',
+    component: 'UserMessage',
+    props: { text: '/effort ultracode', origin: { kind: 'plugin', name: 'maestro' }, isExpanded: false },
+  })
+  expect(await user.find({ type: 'Text' })).toBeUndefined()
+  await user.unmount()
+  const out = await $.ui.mount({
+    plugin: 'maestro',
+    surface: 'desktop',
+    component: 'CommandOutput',
+    props: { command: 'effort', args: 'ultracode', text: 'Ultracode on. Effort stays medium.', isErrored: false },
+  })
+  expect(await out.find({ type: 'Text' })).toBeUndefined()
+  await out.unmount()
+
+  // 2ª tarefa sem Ultracode: desliga antes de rodar
+  await run(JIRA, 'u2')
+  await ui.press({ key: 'e-high' })
+  await ui.press({ key: 'send-now' })
   expect(commands).toEqual(['/effort ultracode', '/effort ultracode off'])
+  await ui.unmount()
+})
+
+test('Ultracode indisponível: a tarefa segue em xhigh, sem travar', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  on('command.run', () => ({ text: 'Ultracode needs dynamic workflows enabled (see /config).' }))
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  const steps: string[] = []
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  await ui.press({ key: 'e-ultracode' })
+  await ui.press({ key: 'send-now' })
+  expect(submitted).toEqual([REFACTOR])
+  const t = await $.turn.start({ text: REFACTOR, turnId: 'x1' })
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[0]).toMatch(/\/xhigh$/)
   await ui.unmount()
 })
 

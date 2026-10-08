@@ -9,7 +9,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.5.0'
+const VERSION = '0.6.0'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -17,6 +17,7 @@ const suggestionA = atom({ plugin: 'maestro', key: 'suggestion' } as const, null
 const choiceA = atom({ plugin: 'maestro', key: 'choice' } as const, {
   model: 'sonnet',
   effort: 'medium',
+  ultra: false,
   isOverride: false,
   isolated: false,
 })
@@ -30,7 +31,6 @@ const lastRunA = atom({ plugin: 'maestro', key: 'lastRun' } as const, null)
 const heldA = atom({ plugin: 'maestro', key: 'held' } as const, null)
 const confirmA = atom({ plugin: 'maestro', key: 'confirm' } as const, true)
 const mainBusyA = atom({ plugin: 'maestro', key: 'mainBusy' } as const, false)
-const ultraA = atom({ plugin: 'maestro', key: 'ultracode' } as const, false)
 
 const AGENT_PROMPT = `You are a software engineering agent dispatched from the Maestro panel to work in the user's repository on one task.
 Work autonomously with the tools you have: read before you edit, keep changes minimal and consistent with the codebase conventions (follow CLAUDE.md / AGENTS.md when present), and verify your work by running the project's tests, linters or build when they exist.
@@ -39,9 +39,14 @@ If the task is ambiguous, take the most reasonable reading and state the assumpt
 Finish with a short report in the same language the task was written in: what you changed (files), how you verified it, and what is left open or risky.`
 
 // Estado que só vive enquanto o módulo está carregado.
-type Pending = { model: ModelId; effort: Effort; at: number }
+type Pending = { model: ModelId; effort: Effort; ultra: boolean; at: number }
 let pendingMain: Pending | null = null
-const turnChoice = new Map<string, { model: ModelId; effort: Effort }>()
+const turnChoice = new Map<string, { model: ModelId; effort: Effort; ultra: boolean }>()
+// Ultracode na sessão, como o /effort respondeu por último; null enquanto não sabemos.
+let sessionUltra: boolean | null = null
+// Linhas do /effort que o próprio Maestro dispara ficam fora da conversa.
+let hideOutputs = 0
+const hiddenRows = new Set<string>()
 const turnText = new Map<string, string>()
 const early = new Map<string, Action[]>()
 let currentMain: string | null = null
@@ -60,17 +65,18 @@ async function refreshStatus($: $) {
   const agents = tasks.filter(t => t.kind === 'agent' && isLive(t)).length
   const main = tasks.find(t => t.id === currentMain)
   const last = await read($, lastRunA)
+  const label = (id: string, ef: string, ultra?: boolean) => `${model(id).name}, esforço ${ultra ? 'Ultracode' : ef}`
   const parts: string[] = []
-  if (main) parts.push(`conversa: ${model(main.model).name} · ${main.effort}`)
-  else if (last) parts.push(`último turno: ${model(last.model).name} · ${last.effort}`)
-  if (agents > 0) parts.push(`${agents} agente${agents > 1 ? 's' : ''} em paralelo`)
-  $.ui.status(parts.length ? `◆ ${parts.join('  ·  ')}` : undefined)
+  if (main) parts.push(`Respondendo com ${label(main.model, main.effort, main.ultra)}`)
+  else if (last) parts.push(`Última resposta com ${label(last.model, last.effort, last.ultra)}`)
+  if (agents > 0) parts.push(`${agents} ${agents > 1 ? 'agentes' : 'agente'} em paralelo`)
+  $.ui.status(parts.length ? parts.join('  ·  ') : undefined)
 }
 
 async function resetDraft($: $) {
   await update($, draftA, () => '')
   await update($, suggestionA, () => null)
-  await update($, choiceA, c => ({ ...c, isOverride: false }))
+  await update($, choiceA, c => ({ ...c, ultra: false, isOverride: false }))
 }
 
 async function setDraft($: $, text: string) {
@@ -84,7 +90,7 @@ async function setDraft($: $, text: string) {
     if (!trimmed) await update($, choiceA, c => ({ ...c, isOverride: false }))
     return
   }
-  await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort }))
+  await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false }))
 }
 
 async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void> {
@@ -137,22 +143,53 @@ async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void
   await refreshStatus($)
 }
 
+// O Ultracode é uma chave da sessão que só o /effort altera. O Maestro a ajusta antes
+// de cada tarefa na conversa, só quando o estado precisa mudar, e esconde essas linhas.
+const needsUltraChange = (want: boolean) => (want ? sessionUltra !== true : sessionUltra === true)
+
+async function ensureUltra($: $, want: boolean): Promise<boolean> {
+  if (!needsUltraChange(want)) return true
+  hideOutputs += 1
+  try {
+    const r = await $.command.run({ command: 'effort', args: want ? 'ultracode' : 'ultracode off' })
+    const text = r.text ?? ''
+    if (want && /needs|not available|unavailable|valid options|indispon/i.test(text)) {
+      sessionUltra = false
+      $.ui.toast(
+        /workflow/i.test(text)
+          ? 'Ultracode indisponível: ative "dynamic workflows" em /config. A tarefa segue em xhigh.'
+          : 'O Ultracode não ligou nesta sessão. A tarefa segue em xhigh.',
+        { timeoutMs: 6000 },
+      )
+      return false
+    }
+    sessionUltra = want
+    return true
+  } catch {
+    hideOutputs = Math.max(0, hideOutputs - 1)
+    if (want) $.ui.toast('Não consegui ligar o Ultracode daqui. A tarefa segue em xhigh.', { timeoutMs: 6000 })
+    return false
+  }
+}
+
 // Envia de verdade: na conversa (se livre) ou como agente paralelo, conforme o modo.
 async function launch($: $, text: string, choice: Choice): Promise<'main' | 'agent'> {
   const mode = await read($, modeA)
   const busy = await read($, mainBusyA)
   const route = resolveRoute(mode, busy)
-  const effort = fitEffort(choice.model, choice.effort)
+  const effort: Effort = choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort)
   if (route === 'agent') {
-    await dispatchAgent($, text, { ...choice, effort })
+    // Agentes em paralelo não usam fluxos de trabalho: Ultracode vira xhigh.
+    await dispatchAgent($, text, { ...choice, effort, ultra: false })
     return 'agent'
   }
-  pendingMain = { model: choice.model, effort, at: Date.now() }
+  const ultraOn = await ensureUltra($, choice.ultra)
+  pendingMain = { model: choice.model, effort, ultra: choice.ultra && ultraOn, at: Date.now() }
   try {
     await $.prompt.submit({ text, asUser: true })
   } catch (err) {
     pendingMain = null
-    $.ui.toast(`Maestro: não consegui enviar à conversa (${clip(err instanceof Error ? err.message : String(err), 80)})`)
+    $.ui.toast(`Não consegui enviar à conversa (${clip(err instanceof Error ? err.message : String(err), 80)})`)
   }
   return 'main'
 }
@@ -197,7 +234,7 @@ async function refineHeld($: $, id: string, text: string, base: Suggestion | nul
       const cur = await read($, heldA)
       if (s && cur && cur.id === id) {
         await update($, suggestionA, () => s)
-        await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort }))
+        await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false }))
       }
     }
   } catch {
@@ -214,7 +251,7 @@ async function holdTask($: $, text: string) {
   await update($, heldA, () => ({ id, text, thinking: true, paused: false, secondsLeft: null }))
   await update($, draftA, () => text)
   await update($, suggestionA, () => base)
-  if (base) await update($, choiceA, c => ({ ...c, model: base.model, effort: base.effort, isOverride: false }))
+  if (base) await update($, choiceA, c => ({ ...c, model: base.model, effort: base.effort, ultra: false, isOverride: false }))
   void refineHeld($, id, text, base)
 }
 
@@ -238,7 +275,7 @@ async function sendToTask($: $, task: Task, message: string) {
     message,
   })
   if (r.deny !== undefined || r.isError) {
-    $.ui.toast(`Maestro: não consegui enviar (${clip(r.deny ?? r.text ?? 'erro', 80)})`)
+    $.ui.toast(`Não consegui enviar a mensagem ao agente (${clip(r.deny ?? r.text ?? 'erro', 80)})`)
     return
   }
   await patchTask($, task.id, t => ({
@@ -280,7 +317,7 @@ async function askHaiku($: $) {
       await update($, suggestionA, () => s)
       await update($, choiceA, c => ({ ...c, model: s.model, effort: s.effort, isOverride: false }))
     } else {
-      $.ui.toast('Maestro: o Haiku não respondeu em formato válido; mantive a sugestão local')
+      $.ui.toast('O Haiku não respondeu em formato válido; mantive a sugestão local')
     }
   } finally {
     await update($, aiBusyA, () => false)
@@ -297,18 +334,6 @@ async function setConfirm($: $, enabled: boolean) {
   await $.store.set('confirm', enabled)
 }
 
-// Ultracode é uma chave da sessão (não um nível de esforço) e não vale para agentes
-// em paralelo. O mod a alterna como você faria: /effort ultracode [off].
-async function toggleUltracode($: $) {
-  const enabled = !(await read($, ultraA))
-  try {
-    await $.command.run({ command: 'effort', args: enabled ? 'ultracode' : 'ultracode off' })
-    await update($, ultraA, () => enabled)
-  } catch {
-    $.ui.toast('Maestro: não consegui alternar o Ultracode daqui; use o seletor de esforço do app.')
-  }
-}
-
 async function hasBand($: $): Promise<boolean> {
   try {
     const s = await $.session.surfaces()
@@ -318,7 +343,7 @@ async function hasBand($: $): Promise<boolean> {
   }
 }
 
-async function registerMainTask($: $, turnId: string, fam: ModelId | undefined, effort: unknown) {
+async function registerMainTask($: $, turnId: string, fam: ModelId | undefined, effort: unknown, ultra: boolean) {
   const text = turnText.get(turnId)
   if (text === undefined || text.trimStart().startsWith('<')) return
   const id = `main-${turnId}`
@@ -332,6 +357,7 @@ async function registerMainTask($: $, turnId: string, fam: ModelId | undefined, 
     title: titleOf(text),
     model: fam ?? 'other',
     effort: ef,
+    ultra,
     isolated: false,
     status: 'running',
     startedAt: Date.now(),
@@ -385,7 +411,7 @@ export const register: Register = on => {
     if (typeof savedConfirm === 'boolean') await update($, confirmA, () => savedConfirm)
     try {
       const settings = (await $.settings.read()) as Record<string, unknown>
-      if (settings.ultracode === true) await update($, ultraA, () => true)
+      if (settings.ultracode === true) sessionUltra = true
     } catch {
       // sem leitura de configurações
     }
@@ -498,6 +524,7 @@ export const register: Register = on => {
     const choice: Choice = {
       model: s?.model ?? 'sonnet',
       effort: s?.effort ?? 'medium',
+      ultra: false,
       isOverride: false,
       isolated: (await read($, choiceA)).isolated,
     }
@@ -534,16 +561,27 @@ export const register: Register = on => {
     }
 
     const fresh = recommend(text)
-    const choice: Choice = stored.isOverride || !fresh ? stored : { ...stored, model: fresh.model, effort: fresh.effort }
+    const choice: Choice =
+      stored.isOverride || !fresh ? stored : { ...stored, model: fresh.model, effort: fresh.effort, ultra: false }
     const route = resolveRoute(await read($, modeA), await read($, mainBusyA))
     await resetDraft($)
     if (route === 'agent') {
-      void dispatchAgent($, text, choice)
+      void dispatchAgent($, text, { ...choice, effort: choice.ultra ? 'xhigh' : choice.effort, ultra: false })
       return {
-        drop: `Maestro: agente ${model(choice.model).name} · ${fitEffort(choice.model, choice.effort)} trabalhando em paralelo.`,
+        drop: `Maestro: agente ${model(choice.model).name}, esforço ${choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort)}, trabalhando em paralelo.`,
       }
     }
-    pendingMain = { model: choice.model, effort: fitEffort(choice.model, choice.effort), at: Date.now() }
+    if (needsUltraChange(choice.ultra)) {
+      // O /effort não roda dentro do envio: reenvia logo em seguida, já com o Ultracode certo.
+      $.clock.after(30, () => void launch($, text, choice).catch(() => undefined))
+      return { drop: 'Maestro: ajustando o Ultracode para esta tarefa.' }
+    }
+    pendingMain = {
+      model: choice.model,
+      effort: choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort),
+      ultra: choice.ultra,
+      at: Date.now(),
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -553,9 +591,9 @@ export const register: Register = on => {
     const p = pendingMain
     pendingMain = null
     if (p && Date.now() - p.at < 60000 && !e.text.trimStart().startsWith('<')) {
-      turnChoice.set(e.turnId, { model: p.model, effort: p.effort })
-      await update($, lastRunA, () => ({ model: p.model, effort: p.effort, isLive: true }) as LastRun)
-      $.ui.toast(`◆ Respondendo com ${model(p.model).name} · ${p.effort}`, { timeoutMs: 3000 })
+      turnChoice.set(e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra })
+      await update($, lastRunA, () => ({ model: p.model, effort: p.effort, ultra: p.ultra, isLive: true }) as LastRun)
+      $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.ultra ? 'Ultracode' : p.effort}`, { timeoutMs: 3000 })
     }
     return next(e)
   })
@@ -566,7 +604,7 @@ export const register: Register = on => {
     const ev = c ? { ...e, model: model(c.model).fullId, effort: c.effort } : e
     if (e.index === 0) {
       try {
-        await registerMainTask($, e.turnId, c ? c.model : family(e.model), c ? c.effort : e.effort)
+        await registerMainTask($, e.turnId, c ? c.model : family(e.model), c ? c.effort : e.effort, c?.ultra ?? false)
       } catch {
         // só observa
       }
@@ -639,7 +677,7 @@ export const register: Register = on => {
           error: e.reason === 'error' ? 'Erro de API' : e.reason === 'refusal' ? 'O modelo recusou a tarefa' : undefined,
         }))
         if (currentMain === id) currentMain = null
-        if (c) await update($, lastRunA, () => ({ model: c.model, effort: c.effort, isLive: false }) as LastRun)
+        if (c) await update($, lastRunA, () => ({ model: c.model, effort: c.effort, ultra: c.ultra, isLive: false }) as LastRun)
         await refreshStatus($)
         return next(e)
       }
@@ -657,8 +695,8 @@ export const register: Register = on => {
           tokensOut: (t.tokensOut ?? 0) + (e.usage?.output_tokens ?? 0),
           actualModel: e.usage?.model ?? t.actualModel,
         }))
-        const icon = status === 'done' ? '✓' : status === 'stopped' ? '■' : '✕'
-        $.ui.toast(`${icon} ${model(task.model).name}: ${clip(task.title, 60)}`)
+        const what = status === 'done' ? 'Agente concluiu' : status === 'stopped' ? 'Agente parado' : 'Agente com erro'
+        $.ui.toast(`${what} (${model(task.model).name}): ${clip(task.title, 60)}`)
         await refreshStatus($)
       }
     } catch {
@@ -675,6 +713,26 @@ export const register: Register = on => {
     if (id) await pickModel($, id)
     return {}
   }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    const origin = e.props.origin as { kind?: string; name?: string }
+    if (origin.kind === 'plugin' && origin.name === 'maestro' && e.props.text.trim().startsWith('/effort')) {
+      const { Box } = $.ui.resolve(e)
+      return <Box />
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'CommandOutput' }, async ($, e, next) => {
+    if (e.props.command !== 'effort') return next(e)
+    if (!hiddenRows.has(e.requestId)) {
+      if (hideOutputs <= 0 || e.props.isErrored) return next(e)
+      hideOutputs -= 1
+      hiddenRows.add(e.requestId)
+    }
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  })
 
   // ── A barra acima do campo de mensagem ────────────────────────────────
   // No desktop o texto não trunca sozinho: todo texto é cortado aqui, pela largura.
@@ -701,7 +759,6 @@ export const register: Register = on => {
     const mode = await read($, modeA)
     const confirm = await read($, confirmA)
     const mainBusy = await read($, mainBusyA)
-    const ultra = await read($, ultraA)
     const draft = await read($, draftA)
     const suggestion: Suggestion | null = await read($, suggestionA)
     const choice: Choice = await read($, choiceA)
@@ -710,6 +767,7 @@ export const register: Register = on => {
 
     const sel = model(choice.model)
     const effort = fitEffort(choice.model, choice.effort)
+    const ultra = choice.ultra
     const running = tasks.filter(isLive).length
     const doneCount = tasks.filter(t => t.status === 'done').length
     const route = resolveRoute(mode, mainBusy)
@@ -718,9 +776,9 @@ export const register: Register = on => {
     const EF: Record<Effort, string> = { low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh', max: 'max' }
 
     // Selo do modelo com o esforço: "Haiku · med".
-    const pill = (id: string, ef: Effort, key: string): RenderElement => {
+    const pill = (id: string, ef: Effort, key: string, isUltra = false): RenderElement => {
       const m = model(id)
-      const label = `${m.name.split(' ')[0]} · ${EF[ef]}`
+      const label = `${m.name.split(' ')[0]} · ${isUltra ? 'ultra' : EF[ef]}`
       return Svg ? (
         <Svg key={key} source={modelPill(label, m.color)} alt={`${m.name}, esforço ${ef}`} />
       ) : (
@@ -746,7 +804,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="row" gap={1} alignItems="center">
           <Text color="claude" bold>◆ Maestro</Text>
-          {pill(choice.model, effort, 'pill-c')}
+          {pill(choice.model, effort, 'pill-c', ultra)}
           <Text dimColor>{fit(info, cols - 40)}</Text>
           <Box flexGrow={1} />
           <Button key="expand" label="Abrir" onPress={() => update($, collapsedA, () => false)} />
@@ -768,7 +826,7 @@ export const register: Register = on => {
         <Box flexDirection="column" paddingX={1}>
           <Box flexDirection="row" gap={1} alignItems="center">
             <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => '')} />
-            {pill(t.model, t.effort, 'pill-d')}
+            {pill(t.model, t.effort, 'pill-d', t.ultra)}
             <Text dimColor>{fit(meta, cols - 40)}</Text>
             <Box flexGrow={1} />
             {live && t.kind === 'agent' && <Button key="stop" label="Parar" onPress={() => stopTask($, t)} />}
@@ -800,7 +858,11 @@ export const register: Register = on => {
     // ── Barra completa ──────────────────────────────────────────────────
     const pickEffort = (ef: Effort) => {
       void pauseHeld($)
-      return update($, choiceA, c => ({ ...c, effort: ef, isOverride: true }))
+      return update($, choiceA, c => ({ ...c, effort: ef, ultra: false, isOverride: true }))
+    }
+    const pickUltra = () => {
+      void pauseHeld($)
+      return update($, choiceA, c => ({ ...c, effort: 'xhigh' as Effort, ultra: true, isOverride: true }))
     }
     const resetChoice = () =>
       update($, choiceA, c =>
@@ -823,7 +885,7 @@ export const register: Register = on => {
     if (held?.thinking) status = 'Consultando o Haiku para escolher o modelo…'
     else if (suggestion) {
       status = `${suggestion.source === 'haiku' ? 'Haiku sugere' : 'Sugestão'}: ${suggestion.reasons.join(' · ')}`
-      if (suggestion.score >= 82 && !ultra && route === 'main') status += ' · vale ligar Ultracode'
+      if (suggestion.score >= 82 && !ultra && route === 'main') status += ' · considere Ultracode'
     } else if (mainBusy && mode === 'auto') status = 'Conversa ocupada: a próxima tarefa vai para um agente paralelo'
     else status = 'Envie a tarefa no campo abaixo: eu sugiro modelo e esforço antes de rodar'
     const statusCells = cols - 2 - 12 - 14 - (wide ? 16 : 0) - 4
@@ -985,25 +1047,25 @@ export const register: Register = on => {
           <Box width={9}>
             <Text dimColor>Esforço</Text>
           </Box>
-          {Svg && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}`} />}
+          {Svg && <Svg key="meter" source={effortMeter(ultra ? 'max' : effort, sel.color)} alt={`Esforço ${ultra ? 'Ultracode' : effort}`} />}
           <Box flexDirection="row" gap={1} alignItems="center">
             {sel.efforts.map(ef => (
               <Button
                 key={`e-${ef}`}
                 label={ef}
-                variant={effort === ef ? 'primary' : undefined}
-                dimColor={effort !== ef}
+                variant={!ultra && effort === ef ? 'primary' : undefined}
+                dimColor={ultra || effort !== ef}
                 onPress={() => pickEffort(ef)}
               />
             ))}
+            <Button
+              key="e-ultracode"
+              label="Ultracode"
+              variant={ultra ? 'primary' : undefined}
+              dimColor={!ultra}
+              onPress={pickUltra}
+            />
           </Box>
-          <Button
-            key="ultra"
-            label={ultra ? 'Ultracode ✓' : 'Ultracode'}
-            variant={ultra ? 'primary' : undefined}
-            dimColor={!ultra}
-            onPress={() => toggleUltracode($)}
-          />
           <Box flexGrow={1} />
           {choice.isOverride && suggestion && <Button key="reset" label="↺ Sugestão" dimColor onPress={resetChoice} />}
           {draft.trim() && !held && (
@@ -1049,8 +1111,8 @@ export const register: Register = on => {
               <Text bold>{fit(held.text, cols - 10)}</Text>
             </Box>
             <Box flexDirection="row" gap={2} alignItems="center">
-              {pill(choice.model, effort, 'pill-h')}
-              <Text dimColor>{`→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}`}</Text>
+              {pill(choice.model, effort, 'pill-h', ultra && route !== 'agent')}
+              <Text dimColor>{`→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (Ultracode vira xhigh)' : ''}`}</Text>
               <Box flexDirection="row">
                 <Text color={sel.color}>{'━'.repeat(left)}</Text>
                 <Text dimColor>{'━'.repeat(COUNTDOWN - left)}</Text>
@@ -1090,7 +1152,7 @@ export const register: Register = on => {
               return (
                 <Box key={`t-${t.id}`} flexDirection="row" gap={1} alignItems="center">
                   {dot(t)}
-                  {pill(t.model, t.effort, `pill-${t.id}`)}
+                  {pill(t.model, t.effort, `pill-${t.id}`, t.ultra)}
                   <Text dimColor>{elapsed(t).padStart(6)}</Text>
                   <Button
                     key={`v-${t.id}`}

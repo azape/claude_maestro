@@ -16,6 +16,8 @@ export type Suggestion = {
 export type Choice = {
   model: ModelId
   effort: Effort
+  // Ultracode: o sexto degrau do esforço (xhigh com fluxos de trabalho ligados).
+  ultra: boolean
   isOverride: boolean
   isolated: boolean
 }
@@ -33,6 +35,7 @@ export type Task = {
   title: string
   model: ModelId | 'other'
   effort: Effort
+  ultra?: boolean
   isolated: boolean
   status: TaskStatus
   startedAt: number
@@ -54,7 +57,7 @@ export type Held = {
   secondsLeft: number | null
 }
 
-export type LastRun = { model: ModelId; effort: Effort; isLive: boolean }
+export type LastRun = { model: ModelId; effort: Effort; ultra?: boolean; isLive: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -72,7 +75,6 @@ declare module 'claude-code' {
       held: Held | null
       confirm: boolean
       mainBusy: boolean
-      ultracode: boolean
     }
   }
 }
