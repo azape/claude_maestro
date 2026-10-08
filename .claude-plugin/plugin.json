@@ -1,0 +1,9 @@
+{
+  "name": "maestro",
+  "version": "0.1.0",
+  "description": "Painel para escolher modelo e esforço por tarefa, despachar agentes em paralelo e acompanhar cada um trabalhando.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Tiago Hintz"
+  }
+}

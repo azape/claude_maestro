@@ -1,0 +1,6 @@
+{
+  "name": "azape-maestro",
+  "description": "Mods da Azape para o Claude Code",
+  "owner": { "name": "Tiago Hintz" },
+  "plugins": [{ "name": "maestro", "source": "./" }]
+}

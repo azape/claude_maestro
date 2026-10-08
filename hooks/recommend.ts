@@ -1,0 +1,131 @@
+import type { Effort, ModelId, Suggestion } from '../types'
+import { MODELS, fitEffort } from './models'
+
+type Rule = { re: RegExp; d: number; why: string }
+
+// Pistas em português e inglês. d > 0 puxa para modelos mais fortes.
+const RULES: Rule[] = [
+  { re: /\b(typo|erro de digita|renome|rename|formata|prettier|lint|coment[aá]ri|docstring|readme|mensagem de commit|commit message|changelog|traduz|translate|bump)/i, d: -22, why: 'Tarefa mecânica e localizada' },
+  { re: /\b(explica|explain|o que (faz|é)|what does|resum|summari[sz]|lista(r)? |list the|onde fica|where is|encontr|find )/i, d: -14, why: 'Leitura ou busca, sem mudança complexa' },
+  { re: /\b(implementa|implement|cria(r)? |adiciona|add |endpoint|rota|route|componente|component|crud|formul[aá]rio|valida[cç])/i, d: 10, why: 'Implementação de funcionalidade' },
+  { re: /\b(corrig|conserta|fix|bug|quebr|broken|falha|n[aã]o funciona)/i, d: 8, why: 'Correção de bug' },
+  { re: /\b(testes?|tests?|spec|cobertura|coverage)\b/i, d: 5, why: 'Escrita de testes' },
+  { re: /\b(revis|review|pull request|code review)/i, d: 12, why: 'Revisão exige julgamento' },
+  { re: /\b(refator|refactor|reestrutur|restructur)/i, d: 18, why: 'Refatoração mexe em vários pontos' },
+  { re: /\b(arquitetur|architect|design do sistema|system design|escalab|scalab|modelagem|schema)/i, d: 24, why: 'Decisão de arquitetura' },
+  { re: /\b(migra|migration|upgrade|portar|port to)/i, d: 16, why: 'Migração com risco de regressão' },
+  { re: /\b(concorr|concurren|race condition|deadlock|intermitente|flaky|memory leak|vazamento de mem)/i, d: 26, why: 'Bug difícil (concorrência ou intermitência)' },
+  { re: /\b(seguran|security|vulnerab|autentica|autoriza|auth\b|oauth|jwt|criptograf|encrypt)/i, d: 14, why: 'Toca em segurança' },
+  { re: /\b(performance|desempenho|otimiz|optimi|lent[oa]|slow|lat[eê]ncia|latency)/i, d: 14, why: 'Otimização exige análise' },
+  { re: /\b(do zero|from scratch|reescrev|rewrite|sistema inteiro|todo o (projeto|sistema|reposit)|monorepo|v[aá]rios reposit|multiple repos)/i, d: 28, why: 'Escopo amplo, muitos arquivos' },
+  { re: /\b(j[aá] tentei|n[aã]o consigo|ningu[eé]m sabe|a fundo|root cause|causa raiz)/i, d: 22, why: 'Problema que resistiu a tentativas' },
+]
+
+const PLAN_ONLY = /\b(planej|s[oó] (analis|plane)|apenas (analis|plane)|sem alterar|n[aã]o alter|read-only|somente leitura)/i
+
+const BASE = 32
+const SPREAD = 16
+
+function bandFor(score: number): { model: ModelId; effort: Effort } {
+  if (score < 18) return { model: 'haiku', effort: 'low' }
+  if (score < 30) return { model: 'haiku', effort: 'medium' }
+  if (score < 44) return { model: 'sonnet', effort: 'medium' }
+  if (score < 56) return { model: 'sonnet', effort: 'high' }
+  if (score < 68) return { model: 'opus', effort: 'high' }
+  if (score < 82) return { model: 'opus', effort: 'xhigh' }
+  if (score < 92) return { model: 'fable', effort: 'xhigh' }
+  return { model: 'fable', effort: 'max' }
+}
+
+export function recommend(text: string): Suggestion | null {
+  const t = text.trim()
+  if (t.length < 4) return null
+
+  let score = BASE
+  const hits: { d: number; why: string }[] = []
+  for (const r of RULES) {
+    if (r.re.test(t)) {
+      score += r.d
+      hits.push({ d: r.d, why: r.why })
+    }
+  }
+
+  const words = t.split(/\s+/).length
+  if (words > 300) {
+    score += 14
+    hits.push({ d: 14, why: 'Descrição longa' })
+  } else if (words > 120) {
+    score += 8
+    hits.push({ d: 8, why: 'Descrição detalhada' })
+  }
+
+  const files = t.match(/[\w./-]+\.(tsx?|jsx?|py|go|rb|java|kt|swift|cs|php|rs|vue|html|css|sql|ya?ml|json)\b/gi) ?? []
+  if (files.length >= 8) {
+    score += 14
+    hits.push({ d: 14, why: `${files.length} arquivos citados` })
+  } else if (files.length >= 3) {
+    score += 7
+    hits.push({ d: 7, why: `${files.length} arquivos citados` })
+  }
+
+  const items = t.split('\n').filter(l => /^\s*([-*•]|\d+[.)])\s/.test(l)).length
+  if (items >= 5) {
+    score += 8
+    hits.push({ d: 8, why: `${items} itens na lista` })
+  }
+
+  score = Math.max(0, Math.min(100, score))
+  const band = bandFor(score)
+
+  const fits = {} as Record<ModelId, number>
+  for (const m of MODELS) {
+    fits[m.id] = Math.round(100 * Math.exp(-((score - m.center) ** 2) / (2 * SPREAD ** 2)))
+  }
+
+  const reasons = hits
+    .sort((a, b) => Math.abs(b.d) - Math.abs(a.d))
+    .slice(0, 3)
+    .map(h => h.why)
+  if (reasons.length === 0) reasons.push('Sem pistas fortes: padrão do dia a dia')
+
+  return {
+    model: band.model,
+    effort: fitEffort(band.model, band.effort),
+    score,
+    reasons,
+    fits,
+    planOnly: PLAN_ONLY.test(t),
+    source: 'heuristica',
+  }
+}
+
+const IDS: ModelId[] = ['haiku', 'sonnet', 'opus', 'fable']
+const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
+export const AI_PROMPT = (task: string) => `Você escolhe o modelo Claude e o nível de esforço para uma tarefa de programação no Claude Code.
+Modelos: haiku (mecânico: renomear, formatar, explicar, buscar), sonnet (dia a dia: features, bugs comuns, testes, revisão), opus (complexo: arquitetura, refatoração grande, bugs difíceis, segurança), fable (fronteira: escopo enorme, problemas que resistiram).
+Esforços: low, medium, high, xhigh, max. Escolha o menor que resolve bem.
+Responda SOMENTE com JSON: {"model":"...","effort":"...","reason":"uma frase curta em português"}
+
+Tarefa:
+${task.slice(0, 6000)}`
+
+export function parseAi(text: string, base: Suggestion): Suggestion | null {
+  const m = text.match(/\{[\s\S]*\}/)
+  if (!m) return null
+  try {
+    const j = JSON.parse(m[0]) as { model?: string; effort?: string; reason?: string }
+    const id = IDS.find(x => x === j.model)
+    const ef = EFFORTS.find(x => x === j.effort)
+    if (!id || !ef) return null
+    return {
+      ...base,
+      model: id,
+      effort: fitEffort(id, ef),
+      reasons: [j.reason?.slice(0, 160) || 'Opinião do Haiku'],
+      source: 'haiku',
+    }
+  } catch {
+    return null
+  }
+}
