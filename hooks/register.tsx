@@ -9,7 +9,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.4.1'
+const VERSION = '0.5.0'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -216,6 +216,17 @@ async function holdTask($: $, text: string) {
   await update($, suggestionA, () => base)
   if (base) await update($, choiceA, c => ({ ...c, model: base.model, effort: base.effort, isOverride: false }))
   void refineHeld($, id, text, base)
+}
+
+async function pickModel($: $, id: ModelId) {
+  await pauseHeld($)
+  const suggestion = await read($, suggestionA)
+  await update($, choiceA, c => ({
+    ...c,
+    model: id,
+    effort: suggestion && suggestion.model === id ? suggestion.effort : model(id).defaultEffort,
+    isOverride: true,
+  }))
 }
 
 async function sendToTask($: $, task: Task, message: string) {
@@ -656,6 +667,15 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Clique em qualquer ponto de um cartão de modelo (desktop).
+  on('ui.message', async ($, e, next) => {
+    if (e.element !== 'cards') return next(e)
+    const data = e.data as { pick?: unknown } | null
+    const id = MODELS.find(m => m.id === data?.pick)?.id
+    if (id) await pickModel($, id)
+    return {}
+  }).catch(($, e, next) => next(e))
+
   // ── A barra acima do campo de mensagem ────────────────────────────────
   // No desktop o texto não trunca sozinho: todo texto é cortado aqui, pela largura.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -672,6 +692,7 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const Svg = e.surface === 'desktop' ? $.ui.resolve(e).Svg : undefined
     const Input = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Input : undefined
+    const Client = e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
 
     const tasks = await read($, tasksA)
     const now = Math.max(await read($, nowA), Date.now())
@@ -777,15 +798,6 @@ export const register: Register = on => {
     }
 
     // ── Barra completa ──────────────────────────────────────────────────
-    const pickModel = (id: ModelId) => {
-      void pauseHeld($)
-      return update($, choiceA, c => ({
-        ...c,
-        model: id,
-        effort: suggestion && suggestion.model === id ? suggestion.effort : model(id).defaultEffort,
-        isOverride: true,
-      }))
-    }
     const pickEffort = (ef: Effort) => {
       void pauseHeld($)
       return update($, choiceA, c => ({ ...c, effort: ef, isOverride: true }))
@@ -853,7 +865,7 @@ export const register: Register = on => {
               label={m.name}
               variant={isSel ? 'primary' : undefined}
               dimColor={!isSel}
-              onPress={() => pickModel(m.id)}
+              onPress={() => pickModel($, m.id)}
             />
             <Box flexGrow={1} />
             <Text dimColor>{'$'.repeat(m.cost)}</Text>
@@ -877,17 +889,23 @@ export const register: Register = on => {
       )
     }
 
-    // Espaço vertical entre os blocos, quando a barra tem altura para isso.
+    // Espaço vertical entre os blocos. No desktop os cartões são blocos de 2 linhas
+    // (sem borda), o que deixa altura para as margens. Elas entram por prioridade:
+    // acima e abaixo do "Rodar em", depois acima dos cartões e acima do esforço.
+    const tiles = full && Boolean(Client)
     const heldRows = held ? (isDesktop ? 2 : 4) : 0
-    const base = 1 + (full ? 4 : 1) + 1 + 1 + heldRows
-    const taskWant = tasks.length ? 1 + Math.min(2, tasks.length) : 0
-    const spacious = rowsMax >= base + 3 + taskWant
-    const gapRows = spacious ? 3 : 0
-    const room = rowsMax - base - gapRows - 1
+    const base = 1 + (full ? (tiles ? 2 : 4) : 1) + 1 + 1 + heldRows
+    // Reserva só o título e uma tarefa: as margens valem mais que linhas extras da lista.
+    const taskWant = tasks.length ? 2 : 0
+    const spare = Math.max(0, Math.min(4, rowsMax - base - taskWant))
+    const gapRodar = spare >= 1 ? 1 : 0
+    const gapBelow = spare >= 2 ? 1 : 0
+    const gapCards = spare >= 3 ? 1 : 0
+    const gapEffort = spare >= 4 ? 1 : 0
+    const room = rowsMax - base - spare - 1
     const ordered = [...tasks].sort((a, b) => Number(isLive(b)) - Number(isLive(a)))
     const shown = tasks.length === 0 ? 0 : Math.max(1, Math.min(5, room, tasks.length))
     const visibleTasks = ordered.slice(0, shown)
-    const sep = spacious ? 1 : 0
 
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
     const heldState = !held
@@ -916,12 +934,34 @@ export const register: Register = on => {
         </Box>
 
         {/* modelos */}
-        {full ? (
-          <Box flexDirection="row" gap={cardGap} marginTop={sep}>
+        {tiles && Client ? (
+          <Box marginTop={gapCards}>
+            <Client
+              key="cards"
+              module="./cards.tsx"
+              width={cols - 2}
+              props={{
+                cardCells,
+                gap: cardGap,
+                cards: MODELS.map(m => ({
+                  id: m.id,
+                  name: m.name,
+                  color: m.color,
+                  cost: m.cost,
+                  tagline: m.tagline,
+                  fit: suggestion ? (suggestion.fits[m.id] ?? 0) : null,
+                  isSel: choice.model === m.id,
+                  isSug: suggestion?.model === m.id,
+                })),
+              }}
+            />
+          </Box>
+        ) : full ? (
+          <Box flexDirection="row" gap={cardGap} marginTop={gapCards}>
             {MODELS.map(card)}
           </Box>
         ) : (
-          <Box flexDirection="row" gap={2} alignItems="center" marginTop={sep}>
+          <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapCards}>
             <Text dimColor>Modelo</Text>
             <Box flexDirection="row" gap={1} alignItems="center">
               {MODELS.map(m => (
@@ -932,7 +972,7 @@ export const register: Register = on => {
                     label={`${m.name}${suggestion?.model === m.id ? ' ★' : ''}`}
                     variant={choice.model === m.id ? 'primary' : undefined}
                     dimColor={choice.model !== m.id}
-                    onPress={() => pickModel(m.id)}
+                    onPress={() => pickModel($, m.id)}
                   />
                 </Box>
               ))}
@@ -941,7 +981,7 @@ export const register: Register = on => {
         )}
 
         {/* esforço e Ultracode */}
-        <Box flexDirection="row" gap={2} alignItems="center" marginTop={sep}>
+        <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapEffort}>
           <Box width={9}>
             <Text dimColor>Esforço</Text>
           </Box>
@@ -972,7 +1012,7 @@ export const register: Register = on => {
         </Box>
 
         {/* onde rodar, com a explicação do modo escolhido */}
-        <Box flexDirection="row" gap={2} alignItems="center">
+        <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapRodar}>
           <Box width={9}>
             <Text dimColor>Rodar em</Text>
           </Box>
@@ -998,7 +1038,7 @@ export const register: Register = on => {
         {held && (
           <Box
             flexDirection="column"
-            marginTop={sep}
+            marginTop={gapBelow}
             paddingX={1}
             {...(isDesktop
               ? { backgroundColor: `${sel.color}24` }
@@ -1032,7 +1072,7 @@ export const register: Register = on => {
 
         {/* tarefas: conversa principal e agentes paralelos, uma linha cada */}
         {visibleTasks.length > 0 && (
-          <Box flexDirection="column" marginTop={sep}>
+          <Box flexDirection="column" marginTop={held ? 0 : gapBelow}>
             <Text dimColor>{fit(`Tarefas · ${running} em andamento · ${doneCount} concluídas`, cols - 2)}</Text>
             {visibleTasks.map(t => {
               const last = t.actions[t.actions.length - 1]

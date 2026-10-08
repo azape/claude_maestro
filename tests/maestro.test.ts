@@ -31,6 +31,36 @@ function engine(on: Parameters<Parameters<typeof test>[1]>[1]) {
   on('settings.read', () => ({ value: {} }))
 }
 
+const ORDER = ['haiku', 'sonnet', 'opus', 'fable']
+type Ui = { find: (q: { key?: string; type?: string }) => Promise<{ props: Record<string, unknown> } | undefined> }
+
+// No desktop os cartões são um Client: clique em qualquer ponto do cartão.
+// Com 120 colunas, cada cartão tem 28 células e 2 de espaço (passo de 30).
+async function pickCard(ui: Ui & Record<string, unknown>, id: string, x = 5) {
+  const client = await ui.find({ type: 'Client' })
+  if (!client) {
+    await (ui as unknown as { press: (t: { key: string }) => Promise<unknown> }).press({ key: `m-${id}` })
+    return
+  }
+  const u = ui as unknown as {
+    resize: (t: { columns: number; rows: number; in?: string }) => Promise<void>
+    pointer: (t: { type: 'down' | 'move' | 'up'; x: number; y: number; button?: 'left'; in?: string }) => Promise<void>
+  }
+  await u.resize({ columns: 118, rows: 2, in: 'cards' })
+  await u.pointer({ type: 'down', x: ORDER.indexOf(id) * 30 + x, y: 0, button: 'left', in: 'cards' })
+  await u.pointer({ type: 'up', x: ORDER.indexOf(id) * 30 + x, y: 0, button: 'left', in: 'cards' })
+}
+
+async function selected(ui: Ui): Promise<string | undefined> {
+  const client = await ui.find({ type: 'Client' })
+  if (client) {
+    const cards = (client.props.props as { cards: { id: string; isSel: boolean }[] }).cards
+    return cards.find(c => c.isSel)?.id
+  }
+  for (const id of ORDER) if ((await ui.find({ key: `m-${id}` }))?.props.variant === 'primary') return id
+  return undefined
+}
+
 const startSession = ($: Parameters<Parameters<typeof test>[1]>[0]) =>
   $.session.start({ cwd: '/tmp', surface: 'desktop', isInteractive: true })
 
@@ -59,7 +89,7 @@ test('a barra aparece sozinha, sem /maestro, e cabe em pouco espaço', async ($,
       expect((await ui.find({ key: 'mode-here' }))?.props.label).toBe('Esta conversa')
       expect((await ui.find({ key: 'mode-agent' }))?.props.label).toBe('Agente paralelo')
       expect(await ui.find({ type: 'Text', text: 'Livre: aqui. Ocupada: em paralelo.' })).toBeDefined()
-      expect(await ui.find({ key: 'm-sonnet' })).toBeDefined()
+      expect(await selected(ui as unknown as Ui)).toBe('sonnet')
       expect(await ui.find({ key: 'collapse' })).toBeDefined()
       await ui.unmount()
     }
@@ -98,7 +128,7 @@ test('ao enviar uma tarefa: segura, sugere, o Haiku refina e envia sozinho após
 
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /envia em 15s/ })).toBeDefined()
-  expect((await ui.find({ key: 'm-haiku' }))?.props.variant).toBe('primary')
+  expect(await selected(ui as unknown as Ui)).toBe('haiku')
   expect((await ui.find({ key: 'e-medium' }))?.props.variant).toBe('primary')
 
   await clock.advance(10000)
@@ -130,7 +160,7 @@ test('trocar o modelo durante a espera pausa o envio até o clique', async ($, o
 
   await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   await clock.settle()
-  await ui.press({ key: 'm-fable' })
+  await pickCard(ui as never, 'fable')
   await clock.advance(20000)
   expect(submitted).toEqual([])
   expect((await ui.find({ key: 'send-now' }))?.props.label).toBe('Enviar')
@@ -213,7 +243,7 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
   await $.turn.complete({ turnId: 's1', answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
 
   // manual: já escolhido, sem contenção
-  await ui.press({ key: 'm-haiku' })
+  await pickCard(ui as never, 'haiku')
   await ui.press({ key: 'e-low' })
   const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   expect(r.drop).toBeUndefined()
@@ -238,7 +268,8 @@ test('todos os modelos oferecem os cinco níveis, e o Ultracode alterna a chave 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND() })
     for (const m of ['haiku', 'sonnet', 'opus', 'fable']) {
-      await ui.press({ key: `m-${m}` })
+      await pickCard(ui as never, m)
+      expect(await selected(ui as unknown as Ui)).toBe(m)
       for (const ef of ['low', 'medium', 'high', 'xhigh', 'max']) expect(await ui.find({ key: `e-${ef}` })).toBeDefined()
     }
     await ui.unmount()
@@ -248,5 +279,21 @@ test('todos os modelos oferecem os cinco níveis, e o Ultracode alterna a chave 
   expect((await ui.find({ key: 'ultra' }))?.props.label).toBe('Ultracode ✓')
   await ui.press({ key: 'ultra' })
   expect(commands).toEqual(['/effort ultracode', '/effort ultracode off'])
+  await ui.unmount()
+})
+
+test('desktop: o cartão inteiro é clicável, inclusive longe do nome', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  expect(await ui.find({ type: 'Client', key: 'cards' })).toBeDefined()
+  // clique no canto direito do cartão do Opus (perto do preço), não no nome
+  await pickCard(ui as never, 'opus', 26)
+  expect(await selected(ui as unknown as Ui)).toBe('opus')
+  // clique no espaço entre cartões não muda nada
+  const u = ui as unknown as { pointer: (t: { type: 'down'; x: number; y: number; button: 'left'; in: string }) => Promise<void> }
+  await u.pointer({ type: 'down', x: 29, y: 0, button: 'left', in: 'cards' })
+  expect(await selected(ui as unknown as Ui)).toBe('opus')
   await ui.unmount()
 })
