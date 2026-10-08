@@ -466,3 +466,68 @@ test('sugestões automáticas: Opus e Fable ficam em medium; manual continua liv
   expect((await ui.find({ key: 'e-max' }))?.props.variant).toBe('primary')
   await ui.unmount()
 })
+
+test('Fable escolhido à mão vale para a próxima mensagem, mesmo curta, e sobrevive à fila e aos avisos de agentes', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  const steps: string[] = []
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  const step = async (turnId: string, text: string) => {
+    const t = await $.turn.start({ text, turnId })
+    for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
+      // consome o stream
+    }
+    await $.turn.complete({ turnId: t.turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
+  }
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+
+  // resposta curta com Fable escolhido à mão
+  await pickCard(ui as never, 'fable')
+  const r = await $.prompt.submit({ text: 'sim, pode seguir', origin: SDK, wait: false })
+  expect(r.drop).toBeUndefined()
+  // um aviso de agente abre um turno antes da mensagem: não pode consumir a escolha
+  await step('n1', '<task-notification>agente terminou</task-notification>')
+  expect(steps[0]).toBe('claude-opus-5-5/medium')
+  await step('s1', 'sim, pode seguir')
+  expect(steps[1]).toBe('claude-fable-5-1/medium')
+
+  // a escolha manual vale uma vez: a próxima resposta curta volta ao modelo da sessão
+  await $.prompt.submit({ text: 'ok, obrigado', origin: SDK, wait: false })
+  await step('s2', 'ok, obrigado')
+  expect(steps[2]).toBe('claude-opus-5-5/medium')
+  await ui.unmount()
+})
+
+test('Fable escolhido durante a espera roda em Fable, mesmo começando bem depois', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  const steps: string[] = []
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await $.prompt.submit({ text: JIRA, origin: SDK, wait: false })
+  await clock.settle()
+  await pickCard(ui as never, 'fable')
+  await ui.press({ key: 'send-now' })
+  // a mensagem ficou na fila atrás de outra tarefa e começa minutos depois
+  await clock.advance(5 * 60 * 1000)
+  const t = await $.turn.start({ text: JIRA, turnId: 'f1' })
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[0]).toBe('claude-fable-5-1/medium')
+  await ui.unmount()
+})

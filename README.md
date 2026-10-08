@@ -10,13 +10,13 @@ A barra aparece sozinha ao abrir a sessão. Escreva a tarefa no campo de mensage
 2. **Contagem de 15 segundos**: se você não fizer nada, a tarefa segue com o modelo e o esforço sugeridos. Mexer em modelo ou esforço pausa a contagem e o botão vira "Enviar". "Cancelar" descarta.
 3. Se você já escolheu modelo e esforço na barra antes de enviar, o envio é direto, sem contagem.
 
-Respostas curtas ("sim, pode aplicar") e mensagens com anexo não passam pelo Maestro: seguem a conversa no modelo da sessão. Em modo sem tela (`claude -p`, scripts, orquestradores) o Maestro nunca segura o envio.
+Respostas curtas ("sim, pode aplicar") e mensagens com anexo não passam pela contagem: seguem direto na conversa, no modelo da sessão. Se você escolheu modelo ou esforço à mão na barra, a escolha vale para a próxima mensagem, mesmo curta. A escolha acompanha a mensagem mesmo que ela espere na fila atrás de outra tarefa. Em modo sem tela (`claude -p`, scripts, orquestradores) o Maestro nunca segura o envio.
 
 No terminal, onde o campo de mensagem é visível ao mod, a sugestão também aparece enquanto você digita. No app desktop o campo é do app, então a sugestão vem ao enviar.
 
 ### Modelos e esforço
 
-Cada modelo aparece como um cartão com cor, custo e a aderência à tarefa. No app desktop o cartão inteiro é clicável e acende ao passar o mouse (depois de um clique, as setas e o Enter também funcionam). No terminal, o nome no cartão é o botão. Os quatro modelos (Haiku 5.5, Sonnet 5.5, Opus 5.5 e Fable 5.1) aceitam os cinco níveis de esforço: low, medium, high, xhigh e max. Nas sugestões automáticas, Opus e Fable ficam no máximo em medium, onde esses modelos já rendem o melhor; high, xhigh, max e Ultracode só por escolha manual.
+Cada modelo aparece como um cartão com cor, custo e a aderência à tarefa. No app desktop o cartão inteiro é clicável e acende ao passar o mouse (depois de um clique, as setas e o Enter também funcionam). No terminal, o nome no cartão é o botão. Os quatro modelos (Haiku 5.5, Sonnet 5.5, Opus 5.5 e Fable 5.1) aceitam os cinco níveis de esforço: low, medium, high, xhigh e max. Nas sugestões automáticas, e ao clicar no cartão, Opus e Fable entram em medium, onde esses modelos já rendem o melhor; high, xhigh, max e Ultracode só quando você escolhe o esforço.
 
 **Ultracode** é o sexto degrau do esforço, depois do max, como no seletor do próprio app: escolhido para uma tarefa, ela roda em xhigh com fluxos de trabalho orquestrados. Por baixo, o Ultracode é uma chave da sessão que só o `/effort` altera; o Maestro a liga ou desliga antes de cada tarefa na conversa, só quando o estado precisa mudar, e essas linhas não aparecem na conversa. Agentes em paralelo não usam fluxos de trabalho, então lá o Ultracode vira xhigh. Se o Ultracode não estiver disponível (exige "dynamic workflows" ligado em /config), a tarefa segue em xhigh e um aviso explica.
 

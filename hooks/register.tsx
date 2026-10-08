@@ -4,13 +4,13 @@ import type { EngineInterface, Register, RenderElement } from 'claude-code'
 import type { Action, Choice, Effort, LastRun, Mode, ModelId, Suggestion, Task } from '../types'
 import { effortMeter, modelPill } from './art'
 import { MODELS, agentType, family, fitEffort, model } from './models'
-import { AI_PROMPT, parseAi, recommend } from './recommend'
+import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
 import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.6.3'
+const VERSION = '0.6.4'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -40,8 +40,23 @@ If the task is ambiguous, take the most reasonable reading and state the assumpt
 Finish with a short report in the same language the task was written in: what you changed (files), how you verified it, and what is left open or risky.`
 
 // Estado que só vive enquanto o módulo está carregado.
-type Pending = { model: ModelId; effort: Effort; ultra: boolean; at: number }
-let pendingMain: Pending | null = null
+type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; at: number }
+// Escolhas à espera do turno da conversa, na ordem de envio. Casadas pelo texto da
+// mensagem: uma mensagem na fila pode começar minutos depois, e avisos de agentes
+// podem abrir turnos no meio do caminho.
+const pendingMain: Pending[] = []
+const norm = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80)
+function queueMain(p: Pending) {
+  const cutoff = Date.now() - 30 * 60 * 1000
+  while (pendingMain.length && pendingMain[0]!.at < cutoff) pendingMain.shift()
+  pendingMain.push(p)
+}
+function takeMain(turnText: string): Pending | undefined {
+  const t = norm(turnText)
+  if (!t) return undefined
+  const i = pendingMain.findIndex(p => t.includes(norm(p.text)) || norm(p.text).includes(t))
+  return i >= 0 ? pendingMain.splice(i, 1)[0] : undefined
+}
 const turnChoice = new Map<string, { model: ModelId; effort: Effort; ultra: boolean }>()
 // Ultracode na sessão, como o /effort respondeu por último; null enquanto não sabemos.
 let sessionUltra: boolean | null = null
@@ -185,11 +200,13 @@ async function launch($: $, text: string, choice: Choice): Promise<'main' | 'age
     return 'agent'
   }
   const ultraOn = await ensureUltra($, choice.ultra)
-  pendingMain = { model: choice.model, effort, ultra: choice.ultra && ultraOn, at: Date.now() }
+  const pending: Pending = { text, model: choice.model, effort, ultra: choice.ultra && ultraOn, at: Date.now() }
+  queueMain(pending)
   try {
     await $.prompt.submit({ text, asUser: true })
   } catch (err) {
-    pendingMain = null
+    const i = pendingMain.indexOf(pending)
+    if (i >= 0) pendingMain.splice(i, 1)
     $.ui.toast(`Não consegui enviar à conversa (${clip(err instanceof Error ? err.message : String(err), 80)})`)
   }
   return 'main'
@@ -262,7 +279,8 @@ async function pickModel($: $, id: ModelId) {
   await update($, choiceA, c => ({
     ...c,
     model: id,
-    effort: suggestion && suggestion.model === id ? suggestion.effort : model(id).defaultEffort,
+    // Trocar de modelo não sobe o esforço sozinho: Opus e Fable entram em medium.
+    effort: suggestion && suggestion.model === id ? suggestion.effort : capAuto(id, model(id).defaultEffort),
     isOverride: true,
   }))
 }
@@ -584,13 +602,31 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const text = e.text.trim()
     if (!isPerson(e.origin?.kind) || !text || text.startsWith('/')) return next(e)
-    // Respostas curtas e mensagens com anexo seguem a conversa, no modelo da sessão.
-    if (!isTaskText(text) || (e.attachments?.length ?? 0) > 0) return next(e)
+    const stored = await read($, choiceA)
+    const hasAttachments = (e.attachments?.length ?? 0) > 0
+
+    // Respostas curtas e mensagens com anexo seguem na conversa sem contenção. Com o
+    // modelo escolhido à mão na barra, a escolha vale para elas também.
+    if (!isTaskText(text) || hasAttachments) {
+      if (!stored.isOverride) return next(e)
+      await resetDraft($)
+      if (needsUltraChange(stored.ultra) && !hasAttachments) {
+        $.clock.after(30, () => void launch($, text, stored).catch(() => undefined))
+        return { drop: 'Maestro: ajustando o Ultracode para esta mensagem.' }
+      }
+      queueMain({
+        text,
+        model: stored.model,
+        effort: stored.ultra ? 'xhigh' : fitEffort(stored.model, stored.effort),
+        ultra: stored.ultra && !needsUltraChange(stored.ultra),
+        at: Date.now(),
+      })
+      return next(e)
+    }
 
     const held = await read($, heldA)
     if (held) await fireHeld($, held.id)
 
-    const stored = await read($, choiceA)
     const seen = await read($, suggestionA)
     const sawLive = seen !== null && (await read($, draftA)).trim() === text
     const gate =
@@ -617,21 +653,22 @@ export const register: Register = on => {
       $.clock.after(30, () => void launch($, text, choice).catch(() => undefined))
       return { drop: 'Maestro: ajustando o Ultracode para esta tarefa.' }
     }
-    pendingMain = {
+    queueMain({
+      text,
       model: choice.model,
       effort: choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort),
       ultra: choice.ultra,
       at: Date.now(),
-    }
+    })
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('turn.start', async ($, e, next) => {
     await update($, mainBusyA, () => true)
     turnText.set(e.turnId, e.text)
-    const p = pendingMain
-    pendingMain = null
-    if (p && Date.now() - p.at < 60000 && !e.text.trimStart().startsWith('<')) {
+    const isNotice = e.text.trimStart().startsWith('<')
+    const p = isNotice ? undefined : takeMain(e.text)
+    if (p) {
       turnChoice.set(e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra })
       await update($, lastRunA, () => ({ model: p.model, effort: p.effort, ultra: p.ultra, isLive: true }) as LastRun)
       $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.ultra ? 'Ultracode' : p.effort}`, { timeoutMs: 3000 })

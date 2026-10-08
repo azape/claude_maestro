@@ -1,7 +1,7 @@
 {
   "name": "maestro",
   "displayName": "Maestro",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Painel para escolher modelo e esforço por tarefa, despachar agentes em paralelo e acompanhar cada um trabalhando.",
   "types": "./types/index.d.ts",
   "author": {
