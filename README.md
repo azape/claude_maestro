@@ -28,7 +28,9 @@ A linha "Rodar em" define onde a tarefa roda, com uma frase explicando o modo es
 
 - **Automático** (padrão): se a conversa está livre, a tarefa roda nela; se está ocupada, vira um agente em paralelo, sem interromper a tarefa atual.
 - **Esta conversa**: sempre na conversa principal, com o modelo e o esforço escolhidos só para aquele turno.
-- **Agente paralelo**: sempre um agente em segundo plano, e a conversa fica livre. "Worktree" evita conflito quando vários agentes mexem no mesmo repositório.
+- **Agente paralelo**: sempre um agente em segundo plano, e a conversa fica livre.
+
+**Cópia isolada** aparece quando a próxima tarefa vai para um agente paralelo. Ligada, o agente trabalha numa cópia separada do repositório (um `git worktree`, numa pasta e branch próprios) em vez da sua pasta. Assim dois agentes, ou um agente e você, não sobrescrevem os mesmos arquivos ao mesmo tempo. Se o agente não mudar nada, a cópia é descartada; se mudar, as alterações ficam no branch dela para você revisar e juntar.
 
 ### Lista de tarefas
 

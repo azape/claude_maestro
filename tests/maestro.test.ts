@@ -531,3 +531,20 @@ test('Fable escolhido durante a espera roda em Fable, mesmo começando bem depoi
   expect(steps[0]).toBe('claude-fable-5-1/medium')
   await ui.unmount()
 })
+
+test('cópia isolada: aparece quando a próxima tarefa vai em paralelo, com a frase explicando', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  expect(await ui.find({ key: 'iso' })).toBeUndefined()
+  // a conversa fica ocupada: no modo Automático a próxima tarefa vai em paralelo
+  await $.turn.start({ text: JIRA, turnId: 'b1' })
+  expect(await ui.find({ type: 'Text', text: 'Conversa ocupada: a próxima vai em paralelo.' })).toBeDefined()
+  expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Cópia isolada')
+  await ui.press({ key: 'iso' })
+  expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Cópia isolada ✓')
+  expect(await ui.find({ type: 'Text', text: /Agente edita numa cópia do repositório/ })).toBeDefined()
+  await ui.unmount()
+})

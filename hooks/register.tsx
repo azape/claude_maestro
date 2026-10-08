@@ -10,7 +10,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.6.4'
+const VERSION = '0.6.5'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -952,11 +952,21 @@ export const register: Register = on => {
 
     // Onde a tarefa roda: rótulo claro e uma frase dizendo o que acontece.
     const MODE_LABEL: Record<Mode, string> = { auto: 'Automático', here: 'Esta conversa', agent: 'Agente paralelo' }
+    const MODE_HINT_BUSY = 'Conversa ocupada: a próxima vai em paralelo.'
     const MODE_HINT: Record<Mode, string> = {
       auto: 'Livre: aqui. Ocupada: em paralelo.',
       here: 'Sempre aqui; só este turno muda.',
       agent: 'Em segundo plano; conversa livre.',
     }
+
+    const modeHint =
+      route === 'agent'
+        ? choice.isolated
+          ? 'Agente edita numa cópia do repositório, sem mexer na sua pasta.'
+          : mode === 'auto'
+            ? MODE_HINT_BUSY
+            : MODE_HINT.agent
+        : MODE_HINT[mode]
 
     // Texto de estado no cabeçalho.
     let status: string
@@ -1160,12 +1170,12 @@ export const register: Register = on => {
             {modeButton('here')}
             {modeButton('agent')}
           </Box>
-          <Text dimColor>{fit(MODE_HINT[mode], cols - 2 - 9 - 48 - (route === 'agent' ? 12 : 0) - 6)}</Text>
+          <Text dimColor>{isDesktop && cols >= 80 ? modeHint : fit(modeHint, cols - 2 - 9 - 48 - (route === 'agent' ? 18 : 0) - 6)}</Text>
           <Box flexGrow={1} />
           {route === 'agent' && (
             <Button
               key="iso"
-              label={choice.isolated ? 'Worktree ✓' : 'Worktree'}
+              label={choice.isolated ? 'Cópia isolada ✓' : 'Cópia isolada'}
               variant={choice.isolated ? 'primary' : undefined}
               dimColor={!choice.isolated}
               onPress={() => update($, choiceA, c => ({ ...c, isolated: !c.isolated }))}
