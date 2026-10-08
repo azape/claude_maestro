@@ -83,10 +83,7 @@ export function recommend(text: string): Suggestion | null {
   score = Math.max(0, Math.min(100, score))
   const band = bandFor(score)
 
-  const fits = {} as Record<ModelId, number>
-  for (const m of MODELS) {
-    fits[m.id] = Math.round(100 * Math.exp(-((score - m.center) ** 2) / (2 * SPREAD ** 2)))
-  }
+  const fits = fitsFor(score)
 
   const reasons = hits
     .sort((a, b) => Math.abs(b.d) - Math.abs(a.d))
@@ -106,6 +103,21 @@ export function recommend(text: string): Suggestion | null {
   }
 }
 
+// Aderência de cada modelo a uma pontuação de dificuldade (0 a 100).
+export function fitsFor(score: number): Record<ModelId, number> {
+  const fits = {} as Record<ModelId, number>
+  for (const m of MODELS) fits[m.id] = Math.round(100 * Math.exp(-((score - m.center) ** 2) / (2 * SPREAD ** 2)))
+  return fits
+}
+
+// Pontuação equivalente a uma escolha (modelo + esforço), para as barras
+// acompanharem a sugestão do Haiku em vez de ficarem com as da heurística.
+const EFFORT_SHIFT: Record<Effort, number> = { low: -6, medium: -2, high: 2, xhigh: 6, max: 9 }
+export function scoreFor(id: ModelId, effort: Effort): number {
+  const m = MODELS.find(x => x.id === id)
+  return Math.max(0, Math.min(100, (m?.center ?? 40) + EFFORT_SHIFT[effort]))
+}
+
 const IDS: ModelId[] = ['haiku', 'sonnet', 'opus', 'fable']
 const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
@@ -123,13 +135,18 @@ export function parseAi(text: string, base: Suggestion): Suggestion | null {
   if (!m) return null
   try {
     const j = JSON.parse(m[0]) as { model?: string; effort?: string; reason?: string }
-    const id = IDS.find(x => x === j.model)
-    const ef = EFFORTS.find(x => x === j.effort)
+    const name = String(j.model ?? '').toLowerCase()
+    const id = IDS.find(x => name === x || name.includes(x))
+    const ef = EFFORTS.find(x => x === String(j.effort ?? '').toLowerCase())
     if (!id || !ef) return null
+    const effort = fitEffort(id, ef)
+    const score = scoreFor(id, effort)
     return {
       ...base,
       model: id,
-      effort: fitEffort(id, ef),
+      effort,
+      score,
+      fits: fitsFor(score),
       reasons: [j.reason?.slice(0, 160) || 'Opinião do Haiku'],
       confidence: 'alta',
       source: 'haiku',

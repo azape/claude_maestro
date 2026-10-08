@@ -10,7 +10,7 @@ A barra aparece sozinha ao abrir a sessão. Escreva a tarefa no campo de mensage
 2. **Contagem de 15 segundos**: se você não fizer nada, a tarefa segue com o modelo e o esforço sugeridos. Mexer em modelo ou esforço pausa a contagem e o botão vira "Enviar". "Cancelar" descarta.
 3. Se você já escolheu modelo e esforço na barra antes de enviar, o envio é direto, sem contagem.
 
-Respostas curtas ("sim, pode aplicar") e mensagens com anexo não passam pelo Maestro: seguem a conversa no modelo da sessão.
+Respostas curtas ("sim, pode aplicar") e mensagens com anexo não passam pelo Maestro: seguem a conversa no modelo da sessão. Em modo sem tela (`claude -p`, scripts, orquestradores) o Maestro nunca segura o envio.
 
 No terminal, onde o campo de mensagem é visível ao mod, a sugestão também aparece enquanto você digita. No app desktop o campo é do app, então a sugestão vem ao enviar.
 
@@ -39,6 +39,7 @@ A conversa principal e os agentes paralelos aparecem juntos, uma linha cada, com
 - **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio.
 - **Recolher** ou `/maestro`: esconde e mostra a barra.
 - `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável).
+- `/maestro calibrar`: roda 13 tarefas de referência, do trivial ao muito difícil, pela heurística e pelo Haiku, e mostra uma tabela com o modelo esperado e o sugerido. Use para conferir se as sugestões chegam a Opus e Fable.
 - `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.
 
 ## Como funciona por baixo

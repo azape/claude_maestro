@@ -5,11 +5,12 @@ import type { Action, Choice, Effort, LastRun, Mode, ModelId, Suggestion, Task }
 import { effortMeter, modelPill } from './art'
 import { MODELS, agentType, family, fitEffort, model } from './models'
 import { AI_PROMPT, parseAi, recommend } from './recommend'
+import { CALIBRATION } from './calibration'
 import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.6.0'
+const VERSION = '0.6.1'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -334,12 +335,20 @@ async function setConfirm($: $, enabled: boolean) {
   await $.store.set('confirm', enabled)
 }
 
+// Só segura o envio onde existe barra para confirmar. Em modo sem tela (claude -p,
+// scripts, orquestradores) não há superfície: segurar travaria o envio para sempre.
+// No app desktop o cliente pode estar conectando: espera até 1,5 s por ele.
 async function hasBand($: $): Promise<boolean> {
+  if (bandRenders > 0) return true
   try {
-    const s = await $.session.surfaces()
-    return s.length === 0 || s.includes('terminal') || s.includes('desktop')
+    for (let i = 0; i < 15; i++) {
+      const s = await $.session.surfaces()
+      if (s.includes('terminal') || s.includes('desktop')) return true
+      await $.clock.sleep(100)
+    }
+    return false
   } catch {
-    return true
+    return false
   }
 }
 
@@ -369,6 +378,37 @@ async function registerMainTask($: $, turnId: string, fam: ModelId | undefined, 
   await refreshStatus($)
 }
 
+// Roda um conjunto fixo de tarefas, do trivial ao muito difícil, pela heurística e
+// pelo Haiku, e mostra onde cada um acerta a faixa esperada.
+async function calibrate($: $): Promise<string> {
+  const rows = await Promise.all(
+    CALIBRATION.map(async ([expected, task]) => {
+      const base = recommend(task)
+      let ai = 'sem resposta'
+      try {
+        const r = await $.model.complete({ model: 'haiku', prompt: AI_PROMPT(task), effort: 'low', maxTokens: 300, timeoutMs: 20000 })
+        const s = r.isAnswered && base ? parseAi(r.text, base) : null
+        ai = s ? `${s.model} · ${s.effort}` : r.isAnswered ? 'resposta inválida' : `falhou (${r.reason})`
+      } catch {
+        // mantém "sem resposta"
+      }
+      return { expected, task, heur: base ? `${base.model} · ${base.effort}` : 'nenhuma', ai }
+    }),
+  )
+  const ok = (got: string, exp: string) => (got.startsWith(exp) ? '✓' : '✗')
+  const heurHits = rows.filter(r => r.heur.startsWith(r.expected)).length
+  const aiHits = rows.filter(r => r.ai.startsWith(r.expected)).length
+  return [
+    `**Calibração das sugestões** (${rows.length} tarefas)`,
+    '',
+    '| Esperado | Heurística | Haiku | Tarefa |',
+    '| --- | --- | --- | --- |',
+    ...rows.map(r => `| ${r.expected} | ${ok(r.heur, r.expected)} ${r.heur} | ${ok(r.ai, r.expected)} ${r.ai} | ${clip(r.task, 70)} |`),
+    '',
+    `Heurística acertou ${heurHits} de ${rows.length}; Haiku acertou ${aiHits} de ${rows.length}.`,
+  ].join('\n')
+}
+
 async function statusText($: $): Promise<string> {
   let surfaces = 'desconhecida'
   try {
@@ -396,8 +436,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'maestro',
-      description: 'Recolhe ou abre a barra do Maestro; "status" mostra o diagnóstico, "confirmar" liga ou desliga a contagem',
-      argumentHint: '[status|confirmar]',
+      description: 'Recolhe ou abre a barra; "status" mostra o diagnóstico, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões',
+      argumentHint: '[status|confirmar|calibrar]',
     })
     await $.command.register({
       name: 'maestro-run',
@@ -505,6 +545,7 @@ export const register: Register = on => {
   on('command.run', { command: 'maestro' }, async ($, e) => {
     const arg = e.args.trim()
     if (arg === 'status') return { text: await statusText($) }
+    if (arg === 'calibrar') return { text: await calibrate($) }
     if (arg === 'confirmar') {
       const enabled = !(await read($, confirmA))
       await setConfirm($, enabled)

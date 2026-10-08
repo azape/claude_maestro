@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { recommend } from '../hooks/recommend'
+import { CALIBRATION } from '../hooks/calibration'
+import { parseAi, recommend } from '../hooks/recommend'
 
 const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
@@ -387,4 +388,57 @@ test('desktop: o cartão inteiro é clicável, inclusive longe do nome', async (
   await u.pointer({ type: 'down', x: 29, y: 0, button: 'left', in: 'cards' })
   expect(await selected(ui as unknown as Ui)).toBe('opus')
   await ui.unmount()
+})
+
+test('modo sem tela (claude -p, scripts): nunca segura o envio', async ($, on) => {
+  engine(on)
+  on('session.surfaces', () => ({ value: [] }))
+  const seen: string[] = []
+  on('prompt.submit', ($, e) => {
+    seen.push(e.text)
+    return { text: e.text }
+  })
+  await startSession($)
+  const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r.drop).toBeUndefined()
+  expect(seen).toEqual([REFACTOR])
+})
+
+test('as barras de aderência acompanham a escolha do Haiku, inclusive Opus e Fable', async () => {
+  const base = recommend('Escreva testes unitários para o serviço de notificações')!
+  expect(base.model).toBe('sonnet')
+  for (const [raw, id] of [
+    ['{"model":"opus","effort":"high","reason":"x"}', 'opus'],
+    ['{"model":"Fable","effort":"xhigh","reason":"x"}', 'fable'],
+    ['{"model":"claude-opus-5-5","effort":"max","reason":"x"}', 'opus'],
+  ] as const) {
+    const s = parseAi(raw, base)!
+    expect(s.model).toBe(id)
+    const top = Object.entries(s.fits).sort((a, b) => b[1] - a[1])[0]![0]
+    expect(top).toBe(id)
+  }
+})
+
+test('calibração: a heurística acerta a faixa nas tarefas de referência', async () => {
+  for (const [expected, task] of CALIBRATION) {
+    const got = recommend(task)!.model
+    if (task.startsWith('Reescreva o backend')) expect(['opus', 'fable']).toContain(got)
+    else expect(`${got} <- ${task}`).toBe(`${expected} <- ${task}`)
+  }
+})
+
+test('/maestro calibrar mostra a tabela com heurística e Haiku', async ($, on) => {
+  engine(on)
+  on('model.complete', ($, e) => {
+    const hard = /monorepo inteiro|backend de pagamentos inteiro/.test(e.prompt)
+    const mid = /JWT|RabbitMQ|IDOR|Jenkins/.test(e.prompt)
+    const model = hard ? 'fable' : mid ? 'opus' : 'sonnet'
+    return { value: { isAnswered: true as const, text: `{"model":"${model}","effort":"high","reason":"x"}`, usage: USAGE } }
+  })
+  await startSession($)
+  const r = await $.command.run({ command: 'maestro', args: 'calibrar' })
+  expect(r.text).toMatch(/Calibração das sugestões/)
+  expect(r.text).toMatch(/\| opus \| ✓ opus · high \| ✓ opus · high \|/)
+  expect(r.text).toMatch(/\| fable \| .* \| ✓ fable · high \|/)
+  expect(r.text).toMatch(/Haiku acertou 10 de 13/)
 })
