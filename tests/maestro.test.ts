@@ -28,6 +28,7 @@ function engine(on: Parameters<Parameters<typeof test>[1]>[1]) {
   on('agent.register', () => ({ value: 'ok' }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
   on('agent.list', () => ({ value: [] }))
+  on('settings.read', () => ({ value: {} }))
 }
 
 const startSession = ($: Parameters<Parameters<typeof test>[1]>[0]) =>
@@ -92,11 +93,14 @@ test('ao enviar uma tarefa: segura, sugere, o Haiku refina e envia sozinho após
   expect(await ui.find({ key: 'send-now' })).toBeDefined()
 
   await clock.settle()
-  expect(await ui.find({ type: 'Text', text: /envia em 6s/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /envia em 15s/ })).toBeDefined()
   expect((await ui.find({ key: 'm-haiku' }))?.props.variant).toBe('primary')
   expect((await ui.find({ key: 'e-medium' }))?.props.variant).toBe('primary')
 
-  await clock.advance(7000)
+  await clock.advance(10000)
+  expect(submitted).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /envia em 5s/ })).toBeDefined()
+  await clock.advance(6000)
   expect(submitted).toEqual([JIRA])
   expect(await ui.find({ key: 'send-now' })).toBeUndefined()
 
@@ -154,7 +158,8 @@ test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparece
   for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
-  expect(await ui.find({ type: 'Text', text: /Conversa: Verifique se existe/ })).toBeDefined()
+  const label = async (re: RegExp) => (await ui.findAll({ type: 'Button' })).some(b => re.test(String(b.props.label)))
+  expect(await label(/^Conversa · Verifique se existe/)).toBe(true)
   expect(await ui.find({ type: 'Text', text: /Conversa ocupada/ })).toBeDefined()
 
   await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
@@ -164,8 +169,14 @@ test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparece
 
   expect(types.length).toBe(1)
   expect(types[0]).toMatch(/^maestro:(opus|fable)-/)
-  expect(await ui.find({ type: 'Text', text: /refatorar a arquitetura/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Conversa: Verifique/ })).toBeDefined()
+  expect(await label(/^refatorar a arquitetura/)).toBe(true)
+  expect(await label(/^Conversa · Verifique/)).toBe(true)
+  // Detalhes ao clicar no título
+  const row = (await ui.findAll({ type: 'Button' })).find(b => /^refatorar/.test(String(b.props.label)))
+  await ui.press({ key: String(row?.key) })
+  expect(await ui.find({ key: 'back' })).toBeDefined()
+  expect(await ui.find({ key: 'stop' })).toBeDefined()
+  await ui.press({ key: 'back' })
   await ui.unmount()
 })
 
@@ -208,5 +219,30 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
     // consome o stream
   }
   expect(steps[1]).toBe('claude-haiku-5-5/low')
+  await ui.unmount()
+})
+
+test('todos os modelos oferecem os cinco níveis, e o Ultracode alterna a chave da sessão', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  const commands: string[] = []
+  on('command.run', ($, e) => {
+    commands.push(`/${e.command} ${e.args}`.trim())
+    return { text: '' }
+  })
+  await startSession($)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND() })
+    for (const m of ['haiku', 'sonnet', 'opus', 'fable']) {
+      await ui.press({ key: `m-${m}` })
+      for (const ef of ['low', 'medium', 'high', 'xhigh', 'max']) expect(await ui.find({ key: `e-${ef}` })).toBeDefined()
+    }
+    await ui.unmount()
+  }
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await ui.press({ key: 'ultra' })
+  expect((await ui.find({ key: 'ultra' }))?.props.label).toBe('Ultracode ✓')
+  await ui.press({ key: 'ultra' })
+  expect(commands).toEqual(['/effort ultracode', '/effort ultracode off'])
   await ui.unmount()
 })

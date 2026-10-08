@@ -16,7 +16,8 @@ export type ModelInfo = {
 }
 
 // Últimos modelos públicos (out/2026). O alias passado ao Claude Code sempre
-// resolve para a versão mais nova da família.
+// resolve para a versão mais nova da família. Os quatro aceitam os cinco níveis
+// de esforço; o padrão é medium, exceto no Fable (high).
 export const MODELS: ModelInfo[] = [
   {
     id: 'haiku',
@@ -24,8 +25,8 @@ export const MODELS: ModelInfo[] = [
     fullId: 'claude-haiku-5-5',
     tagline: 'rápido e barato',
     bestFor: 'renomear, formatar, explicar, commits, buscas',
-    efforts: ['low', 'medium', 'high'],
-    defaultEffort: 'low',
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    defaultEffort: 'medium',
     cost: 1,
     speed: 4,
     center: 12,
@@ -37,7 +38,7 @@ export const MODELS: ModelInfo[] = [
     fullId: 'claude-sonnet-5-5',
     tagline: 'o dia a dia',
     bestFor: 'features, bugs comuns, testes, revisão de PR',
-    efforts: ['low', 'medium', 'high', 'xhigh'],
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     defaultEffort: 'medium',
     cost: 2,
     speed: 3,
@@ -51,7 +52,7 @@ export const MODELS: ModelInfo[] = [
     tagline: 'complexo',
     bestFor: 'arquitetura, refatoração grande, bugs difíceis, segurança',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-    defaultEffort: 'high',
+    defaultEffort: 'medium',
     cost: 3,
     speed: 2,
     center: 68,
@@ -64,7 +65,7 @@ export const MODELS: ModelInfo[] = [
     tagline: 'fronteira (Mythos)',
     bestFor: 'escopo enorme, problemas que resistiram, reescritas',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-    defaultEffort: 'xhigh',
+    defaultEffort: 'high',
     cost: 4,
     speed: 1,
     center: 90,

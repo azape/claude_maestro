@@ -40,6 +40,20 @@ export function resolveRoute(mode: Mode, mainBusy: boolean): 'main' | 'agent' {
   return mainBusy ? 'agent' : 'main'
 }
 
+// Comandos costumam vir como "cd /caminho/longo && git log": mostra só a parte que importa.
+function shortCommand(cmd: string): string {
+  const parts = cmd.split(/\s*(?:&&|;|\|\|)\s*/).map(p => p.trim()).filter(Boolean)
+  const real = parts.filter(p => !/^(cd|mkdir|export|set)\b/.test(p))
+  return (real[0] ?? parts[0] ?? cmd).replace(/\s+/g, ' ')
+}
+
+function words(name: string): string {
+  return name
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+}
+
 export function describeTool(e: Record<string, unknown>): string {
   const tool = String(e.tool)
   const s = (k: string) => (typeof e[k] === 'string' ? (e[k] as string) : '')
@@ -53,7 +67,7 @@ export function describeTool(e: Record<string, unknown>): string {
     case 'NotebookEdit':
       return `Editando ${short(s('file_path') || s('notebook_path'))}`
     case 'Bash':
-      return `$ ${s('command')}`
+      return `Terminal: ${shortCommand(s('command'))}`
     case 'Grep':
       return `Buscando "${s('pattern')}"`
     case 'Glob':
@@ -68,9 +82,10 @@ export function describeTool(e: Record<string, unknown>): string {
     case 'TaskCreate':
     case 'TaskUpdate':
       return 'Atualizando o plano'
-    default:
-      return tool.startsWith('mcp__')
-        ? tool.replace(/^mcp__/, '').replace(/__/g, ': ').replace(/_/g, ' ')
-        : tool
+    default: {
+      if (!tool.startsWith('mcp__')) return tool
+      const [, server = '', name = ''] = tool.split('__')
+      return `${server.replace(/_/g, ' ')}: ${words(name)}`
+    }
   }
 }

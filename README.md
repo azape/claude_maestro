@@ -7,12 +7,18 @@ Mod para o Claude Code que acaba com o "tudo no mesmo modelo". Uma barra acima d
 A barra aparece sozinha ao abrir a sessão. Escreva a tarefa no campo de mensagem normal e envie:
 
 1. **O Maestro segura o envio** e mostra a sugestão com o motivo. O Haiku refina a escolha em um ou dois segundos.
-2. **Contagem de 6 segundos**: se você não fizer nada, a tarefa segue com o modelo e o esforço sugeridos. Mexer em modelo ou esforço pausa a contagem e o botão vira "Enviar". "Cancelar" descarta.
+2. **Contagem de 15 segundos**: se você não fizer nada, a tarefa segue com o modelo e o esforço sugeridos. Mexer em modelo ou esforço pausa a contagem e o botão vira "Enviar". "Cancelar" descarta.
 3. Se você já escolheu modelo e esforço na barra antes de enviar, o envio é direto, sem contagem.
 
 Respostas curtas ("sim, pode aplicar") e mensagens com anexo não passam pelo Maestro: seguem a conversa no modelo da sessão.
 
 No terminal, onde o campo de mensagem é visível ao mod, a sugestão também aparece enquanto você digita. No app desktop o campo é do app, então a sugestão vem ao enviar.
+
+### Modelos e esforço
+
+Cada modelo aparece como um cartão com cor, custo, para que serve e a aderência à tarefa; o nome no cartão é o botão que seleciona. Os quatro modelos (Haiku 5.5, Sonnet 5.5, Opus 5.5 e Fable 5.1) aceitam os cinco níveis de esforço: low, medium, high, xhigh e max.
+
+**Ultracode** não é um nível de esforço: é uma chave da sessão que faz o Claude orquestrar fluxos de trabalho em tarefas grandes, em qualquer nível. O botão roda `/effort ultracode` (ou `off`) na sessão. Vale para a conversa principal, não para agentes em paralelo, que não usam fluxos de trabalho. Se você alternar pelo seletor do app, o botão do Maestro não fica sabendo.
 
 ### Destino da tarefa
 
@@ -22,12 +28,11 @@ No terminal, onde o campo de mensagem é visível ao mod, a sugestão também ap
 
 ### Lista de tarefas
 
-A conversa principal e os agentes paralelos aparecem juntos, cada um com modelo, esforço, tempo e o passo atual. **Detalhes** mostra a atividade completa e permite falar com um agente sem pará-lo. **Parar** encerra um agente. Quando um agente termina, o resultado também chega à conversa principal.
+A conversa principal e os agentes paralelos aparecem juntos, uma linha cada, com modelo, esforço, tempo e o passo atual. Clicar no título abre os detalhes, que mostram a atividade completa e permite falar com um agente sem pará-lo. **Parar** encerra um agente. Quando um agente termina, o resultado também chega à conversa principal.
 
 ### Outros controles
 
-- **Confirmar**: liga ou desliga a contenção antes do envio.
-- **Comparar modelos** (desktop): cartões com custo e aderência à tarefa.
+- **Confirmar** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio.
 - **Recolher** ou `/maestro`: esconde e mostra a barra.
 - `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável).
 - `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.

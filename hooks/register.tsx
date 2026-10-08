@@ -2,15 +2,15 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
 import type { Action, Choice, Effort, LastRun, Mode, ModelId, Suggestion, Task } from '../types'
-import { effortMeter, modelCards, modelPill } from './art'
-import { EFFORT_HINT, MODELS, agentType, family, fitEffort, model } from './models'
+import { effortMeter, modelPill } from './art'
+import { MODELS, agentType, family, fitEffort, model } from './models'
 import { AI_PROMPT, parseAi, recommend } from './recommend'
 import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.3.0'
-const COUNTDOWN = 6
+const VERSION = '0.4.0'
+const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
 const suggestionA = atom({ plugin: 'maestro', key: 'suggestion' } as const, null)
@@ -29,8 +29,8 @@ const collapsedA = atom({ plugin: 'maestro', key: 'collapsed' } as const, false)
 const lastRunA = atom({ plugin: 'maestro', key: 'lastRun' } as const, null)
 const heldA = atom({ plugin: 'maestro', key: 'held' } as const, null)
 const confirmA = atom({ plugin: 'maestro', key: 'confirm' } as const, true)
-const cardsA = atom({ plugin: 'maestro', key: 'cards' } as const, false)
 const mainBusyA = atom({ plugin: 'maestro', key: 'mainBusy' } as const, false)
+const ultraA = atom({ plugin: 'maestro', key: 'ultracode' } as const, false)
 
 const AGENT_PROMPT = `You are a software engineering agent dispatched from the Maestro panel to work in the user's repository on one task.
 Work autonomously with the tools you have: read before you edit, keep changes minimal and consistent with the codebase conventions (follow CLAUDE.md / AGENTS.md when present), and verify your work by running the project's tests, linters or build when they exist.
@@ -281,9 +281,21 @@ async function setMode($: $, mode: Mode) {
   await $.store.set('mode', mode)
 }
 
-async function setConfirm($: $, on: boolean) {
-  await update($, confirmA, () => on)
-  await $.store.set('confirm', on)
+async function setConfirm($: $, enabled: boolean) {
+  await update($, confirmA, () => enabled)
+  await $.store.set('confirm', enabled)
+}
+
+// Ultracode é uma chave da sessão (não um nível de esforço) e não vale para agentes
+// em paralelo. O mod a alterna como você faria: /effort ultracode [off].
+async function toggleUltracode($: $) {
+  const enabled = !(await read($, ultraA))
+  try {
+    await $.command.run({ command: 'effort', args: enabled ? 'ultracode' : 'ultracode off' })
+    await update($, ultraA, () => enabled)
+  } catch {
+    $.ui.toast('Maestro: não consegui alternar o Ultracode daqui; use o seletor de esforço do app.')
+  }
 }
 
 async function hasBand($: $): Promise<boolean> {
@@ -347,8 +359,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'maestro',
-      description: 'Recolhe ou abre a barra do Maestro; "/maestro status" mostra o diagnóstico',
-      argumentHint: '[status]',
+      description: 'Recolhe ou abre a barra do Maestro; "status" mostra o diagnóstico, "confirmar" liga ou desliga a contagem',
+      argumentHint: '[status|confirmar]',
     })
     await $.command.register({
       name: 'maestro-run',
@@ -360,6 +372,12 @@ export const register: Register = on => {
     if (savedMode === 'auto' || savedMode === 'here' || savedMode === 'agent') await update($, modeA, () => savedMode)
     const savedConfirm = await $.store.get('confirm')
     if (typeof savedConfirm === 'boolean') await update($, confirmA, () => savedConfirm)
+    try {
+      const settings = (await $.settings.read()) as Record<string, unknown>
+      if (settings.ultracode === true) await update($, ultraA, () => true)
+    } catch {
+      // sem leitura de configurações
+    }
 
     const jobs: Promise<unknown>[] = []
     for (const m of MODELS) {
@@ -448,7 +466,13 @@ export const register: Register = on => {
   )
 
   on('command.run', { command: 'maestro' }, async ($, e) => {
-    if (e.args.trim() === 'status') return { text: await statusText($) }
+    const arg = e.args.trim()
+    if (arg === 'status') return { text: await statusText($) }
+    if (arg === 'confirmar') {
+      const enabled = !(await read($, confirmA))
+      await setConfirm($, enabled)
+      return { text: enabled ? 'Maestro: vai confirmar antes de enviar.' : 'Maestro: envia direto, sem contagem.' }
+    }
     const collapsed = await read($, collapsedA)
     await update($, collapsedA, () => !collapsed)
     await update($, viewA, () => '')
@@ -633,13 +657,18 @@ export const register: Register = on => {
   })
 
   // ── A barra acima do campo de mensagem ────────────────────────────────
+  // No desktop o texto não trunca sozinho: todo texto é cortado aqui, pela largura.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     bandRenders += 1
     lastBand = { surface: e.surface, maxRows: e.props.maxRows, cols: e.props.bodyColumns, at: Date.now() }
     if (e.props.hasSurvey) return next(e)
 
+    const isDesktop = e.surface === 'desktop'
     const cols = e.props.bodyColumns || e.viewport?.columns || 100
     const rowsMax = e.props.maxRows || 14
+    const k = isDesktop ? 1.1 : 1
+    const fit = (text: string, cells: number) => clip(text, Math.max(4, Math.floor(cells * k)))
+
     const { Box, Text, Button } = $.ui.resolve(e)
     const Svg = e.surface === 'desktop' ? $.ui.resolve(e).Svg : undefined
     const Input = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Input : undefined
@@ -650,8 +679,8 @@ export const register: Register = on => {
     const collapsed = await read($, collapsedA)
     const mode = await read($, modeA)
     const confirm = await read($, confirmA)
-    const cards = await read($, cardsA)
     const mainBusy = await read($, mainBusyA)
+    const ultra = await read($, ultraA)
     const draft = await read($, draftA)
     const suggestion: Suggestion | null = await read($, suggestionA)
     const choice: Choice = await read($, choiceA)
@@ -664,16 +693,19 @@ export const register: Register = on => {
     const doneCount = tasks.filter(t => t.status === 'done').length
     const route = resolveRoute(mode, mainBusy)
     const dest = route === 'agent' ? 'agente paralelo' : 'nesta conversa'
-    const destNote = mode === 'auto' && mainBusy ? ' (conversa ocupada)' : ''
+    const destNote = mode === 'auto' && mainBusy && cols >= 105 ? ' (conversa ocupada)' : ''
     const elapsed = (t: Task) => fmtDur((t.endedAt ?? now) - t.startedAt)
+    const EF: Record<Effort, string> = { low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh', max: 'max' }
 
-    const badge = (id: string, key: string): RenderElement => {
+    // Selo do modelo com o esforço: "Haiku · med".
+    const pill = (id: string, ef: Effort, key: string): RenderElement => {
       const m = model(id)
+      const label = `${m.name.split(' ')[0]} · ${EF[ef]}`
       return Svg ? (
-        <Svg key={key} source={modelPill(m.name, m.color)} alt={m.name} />
+        <Svg key={key} source={modelPill(label, m.color)} alt={`${m.name}, esforço ${ef}`} />
       ) : (
         <Text backgroundColor={m.color} color="#ffffff" bold>
-          {` ${m.name} `}
+          {` ${label} `}
         </Text>
       )
     }
@@ -690,15 +722,12 @@ export const register: Register = on => {
 
     // ── Recolhido: uma linha ────────────────────────────────────────────
     if (collapsed) {
+      const info = `${mode === 'auto' ? 'auto' : mode === 'here' ? 'nesta conversa' : 'paralelo'}${running ? ` · ${running} em andamento` : ''}${held ? ' · aguardando envio' : ''}`
       return (
         <Box flexDirection="row" gap={1} alignItems="center">
           <Text color="claude" bold>◆ Maestro</Text>
-          {badge(choice.model, 'pill-c')}
-          <Text dimColor wrap="truncate-end">
-            {effort} · {mode === 'auto' ? 'auto' : mode === 'here' ? 'aqui' : 'paralelo'}
-            {running ? ` · ${running} em andamento` : ''}
-            {held ? ' · aguardando envio' : ''}
-          </Text>
+          {pill(choice.model, effort, 'pill-c')}
+          <Text dimColor>{fit(info, cols - 40)}</Text>
           <Box flexGrow={1} />
           <Button key="expand" label="Abrir" onPress={() => update($, collapsedA, () => false)} />
         </Box>
@@ -711,37 +740,30 @@ export const register: Register = on => {
       const t = focused
       const m = model(t.model)
       const live = isLive(t)
-      const keep = Math.max(2, rowsMax - 10)
+      const keep = Math.max(2, rowsMax - 8)
+      const meta = `${t.kind === 'main' ? 'conversa principal · ' : ''}${elapsed(t)} · ${t.tools} ferramentas${
+        t.tokensOut !== undefined ? ` · ${fmtTok(t.tokensIn)} in / ${fmtTok(t.tokensOut)} out` : ''
+      }${t.isolated ? ' · worktree' : ''}`
       return (
         <Box flexDirection="column" paddingX={1}>
           <Box flexDirection="row" gap={1} alignItems="center">
             <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => '')} />
-            {badge(t.model, 'pill-d')}
-            <Text dimColor wrap="truncate-end">
-              {t.kind === 'main' ? 'conversa principal · ' : ''}
-              {t.effort}
-              {t.isolated ? ' · worktree' : ''} · {elapsed(t)} · {t.tools} ferramentas
-              {t.tokensOut !== undefined ? ` · ${fmtTok(t.tokensIn)} in / ${fmtTok(t.tokensOut)} out` : ''}
-            </Text>
+            {pill(t.model, t.effort, 'pill-d')}
+            <Text dimColor>{fit(meta, cols - 40)}</Text>
             <Box flexGrow={1} />
             {live && t.kind === 'agent' && <Button key="stop" label="Parar" onPress={() => stopTask($, t)} />}
           </Box>
           <Box flexDirection="column" borderStyle="round" borderColor={m.color} paddingX={1}>
-            <Text bold wrap="truncate-end">{clip(t.prompt, 300)}</Text>
+            <Text bold>{fit(t.prompt, cols - 6)}</Text>
             {t.actions.length === 0 && <Text dimColor>{live ? 'Analisando a tarefa…' : 'Nenhuma ferramenta usada.'}</Text>}
             {t.actions.slice(-keep).map(a => (
-              <Text wrap="truncate-end" color={a.state === 'err' ? 'error' : a.state === 'run' ? m.color : undefined} dimColor={a.state === 'ok'}>
-                {a.state === 'run' ? '▸ ' : a.state === 'ok' ? '✓ ' : '✕ '}
-                {a.text}
+              <Text color={a.state === 'err' ? 'error' : a.state === 'run' ? m.color : undefined} dimColor={a.state === 'ok'}>
+                {fit(`${a.state === 'run' ? '▸' : a.state === 'ok' ? '✓' : '✕'} ${a.text}`, cols - 6)}
               </Text>
             ))}
           </Box>
-          {t.error && <Text color="error" wrap="truncate-end">{t.error}</Text>}
-          {t.answer && !live && (
-            <Text dimColor wrap="truncate-end">
-              Resultado: {clip(t.answer, 400)}
-            </Text>
-          )}
+          {t.error && <Text color="error">{fit(t.error, cols - 2)}</Text>}
+          {t.answer && !live && <Text dimColor>{fit(`Resultado: ${t.answer}`, cols - 2)}</Text>}
           {t.kind === 'agent' && t.agentId && Input && (
             <Input
               key={`msg-${t.id}`}
@@ -761,7 +783,7 @@ export const register: Register = on => {
       return update($, choiceA, c => ({
         ...c,
         model: id,
-        effort: suggestion && suggestion.model === id ? suggestion.effort : fitEffort(id, c.effort),
+        effort: suggestion && suggestion.model === id ? suggestion.effort : model(id).defaultEffort,
         isOverride: true,
       }))
     }
@@ -774,38 +796,19 @@ export const register: Register = on => {
         suggestion ? { ...c, model: suggestion.model, effort: suggestion.effort, isOverride: false } : { ...c, isOverride: false },
       )
 
-    const narrow = cols < 100
-    const mini = rowsMax < 8
+    const full = rowsMax >= 11 && cols >= 72
+    const wide = cols >= 112
 
-    let headline: RenderElement
-    if (held?.thinking) {
-      headline = (
-        <Text wrap="truncate-end">
-          <Text color="claude" bold>Consultando o Haiku </Text>
-          <Text dimColor>para escolher o modelo de «{clip(held.text, 60)}»…</Text>
-        </Text>
-      )
-    } else if (suggestion) {
-      headline = (
-        <Box flexDirection="row" gap={1} alignItems="center">
-          <Text dimColor>{suggestion.source === 'haiku' ? 'O Haiku sugere' : 'Sugestão'}</Text>
-          {badge(suggestion.model, 'pill-s')}
-          <Text bold>{suggestion.effort}</Text>
-          <Text dimColor wrap="truncate-end">
-            {suggestion.reasons.join(' · ')} → {dest}
-            {destNote}
-          </Text>
-        </Box>
-      )
-    } else if (mainBusy && mode === 'auto') {
-      headline = <Text dimColor wrap="truncate-end">Conversa ocupada: a próxima tarefa abre em agente paralelo, sem interromper a atual.</Text>
-    } else {
-      headline = (
-        <Text dimColor wrap="truncate-end">
-          Envie a tarefa no campo abaixo: eu sugiro modelo e esforço e você confirma antes de rodar → {dest}.
-        </Text>
-      )
-    }
+    // Texto de estado no cabeçalho.
+    let status: string
+    if (held?.thinking) status = 'Consultando o Haiku…'
+    else if (suggestion) {
+      status = `${suggestion.source === 'haiku' ? 'Haiku sugere' : 'Sugestão'}: ${suggestion.reasons[0] ?? ''}`
+      if (suggestion.score >= 82 && !ultra && route === 'main') status += ' · vale ligar Ultracode'
+    } else if (mainBusy && mode === 'auto') status = 'Conversa ocupada · a próxima tarefa vai em paralelo'
+    else if (mode === 'agent') status = 'Cada tarefa enviada vira um agente em paralelo'
+    else status = 'Envie a tarefa: eu sugiro o modelo antes de rodar'
+    const statusCells = cols - 2 - 10 - 32 - 12 - (wide ? 15 : 0) - 6
 
     const modeButton = (id: Mode, label: string): RenderElement => (
       <Button
@@ -817,137 +820,166 @@ export const register: Register = on => {
       />
     )
 
-    const cardsRows = cards && Svg ? 6 : 0
-    const used = (mini ? 3 : 5) + (held ? 4 : 0) + cardsRows
-    const room = Math.max(0, rowsMax - used - 1)
+    // Cartões dos modelos: nativos e clicáveis (o nome é o botão).
+    const cardCells = Math.floor((cols - 2 - 3) / 4)
+    const inner = Math.max(8, cardCells - 4)
+    const card = (m: (typeof MODELS)[number]): RenderElement => {
+      const isSel = choice.model === m.id
+      const isSug = suggestion?.model === m.id
+      const fitv = suggestion?.fits[m.id]
+      const barN = Math.max(3, inner - 8)
+      const filled = fitv === undefined ? 0 : Math.round((fitv / 100) * barN)
+      return (
+        <Box
+          key={`card-${m.id}`}
+          flexDirection="column"
+          width={cardCells}
+          borderStyle="round"
+          borderColor={isSel ? m.color : undefined}
+          borderDimColor={!isSel}
+          backgroundColor={isSel && isDesktop ? `${m.color}1f` : undefined}
+          paddingX={1}
+        >
+          <Box flexDirection="row" alignItems="center">
+            <Button
+              key={`m-${m.id}`}
+              label={m.name}
+              variant={isSel ? 'primary' : undefined}
+              dimColor={!isSel}
+              onPress={() => pickModel(m.id)}
+            />
+            <Box flexGrow={1} />
+            <Text dimColor>{'$'.repeat(m.cost)}</Text>
+          </Box>
+          <Text color={isSel ? m.color : undefined} dimColor={!isSel}>
+            {fit(m.tagline, inner)}
+          </Text>
+          {fitv !== undefined ? (
+            <Box flexDirection="row">
+              <Text color={m.color}>{'━'.repeat(filled)}</Text>
+              <Text dimColor>{'━'.repeat(barN - filled)}</Text>
+              <Text color={isSug ? m.color : undefined} dimColor={!isSug} bold={isSug}>
+                {` ${fitv}%${isSug ? ' ★' : ''}`}
+              </Text>
+            </Box>
+          ) : (
+            <Text dimColor>{fit(m.bestFor.split(',')[0] ?? '', inner)}</Text>
+          )}
+        </Box>
+      )
+    }
+
+    const base = full ? 7 : 3
+    const heldRows = held ? 4 : 0
+    const room = rowsMax - base - heldRows - 1
     const ordered = [...tasks].sort((a, b) => Number(isLive(b)) - Number(isLive(a)))
     const shown = tasks.length === 0 ? 0 : Math.max(1, Math.min(5, room, tasks.length))
     const visibleTasks = ordered.slice(0, shown)
 
+    const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
+    const heldState = !held
+      ? ''
+      : held.thinking
+        ? 'consultando o Haiku…'
+        : held.secondsLeft !== null
+          ? `envia em ${held.secondsLeft}s`
+          : 'aguardando você'
+
+    const taskRest = cols - 2 - 2 - 9 - 7 - 8 - 5
+    const titleCells = Math.min(44, Math.floor(taskRest * 0.5))
+    const detailCells = Math.max(8, taskRest - titleCells - 2)
+
     return (
       <Box flexDirection="column" paddingX={1}>
-        {/* 1. cabeçalho */}
+        {/* cabeçalho: marca, estado e destino */}
         <Box flexDirection="row" gap={1} alignItems="center">
           <Text color="claude" bold>◆ Maestro</Text>
+          <Text dimColor>{fit(status, statusCells)}</Text>
           <Box flexGrow={1} />
-          {!narrow && <Text dimColor>Destino</Text>}
           {modeButton('auto', 'Auto')}
           {modeButton('here', 'Aqui')}
           {modeButton('agent', 'Paralelo')}
-          {!narrow && (
-            <Button
-              key="confirm"
-              label={confirm ? 'Confirmar ✓' : 'Confirmar'}
-              dimColor={!confirm}
-              onPress={() => setConfirm($, !confirm)}
-            />
+          {wide && (
+            <Button key="confirm" label={confirm ? 'Confirmar ✓' : 'Confirmar'} dimColor={!confirm} onPress={() => setConfirm($, !confirm)} />
           )}
           <Button key="collapse" label="Recolher" role="dismiss" dimColor onPress={() => update($, collapsedA, () => true)} />
         </Box>
 
-        {/* 2. sugestão ou estado */}
-        {headline}
-
-        {/* cartões opcionais */}
-        {cardsRows > 0 && Svg && (
-          <Svg
-            key="cards"
-            source={modelCards({ selected: choice.model, suggestion, width: Math.round(cols * 7.4) })}
-            alt={`Modelos: ${MODELS.map(m => m.name).join(', ')}. Selecionado: ${sel.name}.`}
-          />
-        )}
-
-        {/* 3. modelos */}
-        <Box flexDirection="row" gap={1} alignItems="center">
-          <Text dimColor>Modelo</Text>
-          {MODELS.map(m => {
-            const fit = suggestion?.fits[m.id]
-            const isSug = suggestion?.model === m.id
-            const showFit = fit !== undefined && cols >= 112
-            return (
-              <Box flexDirection="row" alignItems="center">
+        {/* modelos */}
+        {full ? (
+          <Box flexDirection="row" gap={1}>
+            {MODELS.map(card)}
+          </Box>
+        ) : (
+          <Box flexDirection="row" gap={1} alignItems="center">
+            <Text dimColor>Modelo</Text>
+            {MODELS.map(m => (
+              <Box key={`mm-${m.id}`} flexDirection="row" alignItems="center">
                 <Text color={m.color}>● </Text>
                 <Button
                   key={`m-${m.id}`}
-                  label={`${m.name}${showFit ? ` ${fit}%` : ''}${isSug ? ' ★' : ''}`}
+                  label={`${m.name}${suggestion?.model === m.id ? ' ★' : ''}`}
                   variant={choice.model === m.id ? 'primary' : undefined}
                   dimColor={choice.model !== m.id}
                   onPress={() => pickModel(m.id)}
                 />
               </Box>
-            )
-          })}
-        </Box>
-
-        {!mini && (
-          <>
-            {/* 4. esforço */}
-            <Box flexDirection="row" gap={1} alignItems="center">
-              <Text dimColor>Esforço</Text>
-              {Svg && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}`} />}
-              {sel.efforts.map(ef => (
-                <Button
-                  key={`e-${ef}`}
-                  label={ef}
-                  variant={effort === ef ? 'primary' : undefined}
-                  dimColor={effort !== ef}
-                  onPress={() => pickEffort(ef)}
-                />
-              ))}
-              {!narrow && <Text dimColor wrap="truncate-end">{EFFORT_HINT[effort]}</Text>}
-            </Box>
-
-            {/* 5. ferramentas */}
-            <Box flexDirection="row" gap={1} alignItems="center">
-              {route === 'agent' && (
-                <Button
-                  key="iso"
-                  label={choice.isolated ? 'Worktree isolada ✓' : 'Worktree isolada'}
-                  variant={choice.isolated ? 'primary' : undefined}
-                  dimColor={!choice.isolated}
-                  onPress={() => update($, choiceA, c => ({ ...c, isolated: !c.isolated }))}
-                />
-              )}
-              {Svg && (
-                <Button
-                  key="cards-toggle"
-                  label={cards ? 'Ocultar comparação' : 'Comparar modelos'}
-                  dimColor
-                  onPress={() => update($, cardsA, v => !v)}
-                />
-              )}
-              {choice.isOverride && suggestion && <Button key="reset" label="Voltar à sugestão" dimColor onPress={resetChoice} />}
-              {draft.trim() && !held && (
-                <Button
-                  key="ai"
-                  label={aiBusy ? 'Consultando…' : 'Segunda opinião (Haiku)'}
-                  dimColor
-                  onPress={() => (aiBusy ? undefined : askHaiku($))}
-                />
-              )}
-              <Text dimColor wrap="truncate-end">
-                {sel.note && choice.model === 'fable' ? `(${sel.note})` : ''}
-              </Text>
-            </Box>
-          </>
+            ))}
+          </Box>
         )}
+
+        {/* esforço, Ultracode e atalhos */}
+        <Box flexDirection="row" gap={1} alignItems="center">
+          <Text dimColor>Esforço</Text>
+          {Svg && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}`} />}
+          {sel.efforts.map(ef => (
+            <Button
+              key={`e-${ef}`}
+              label={ef}
+              variant={effort === ef ? 'primary' : undefined}
+              dimColor={effort !== ef}
+              onPress={() => pickEffort(ef)}
+            />
+          ))}
+          <Text dimColor>│</Text>
+          <Button
+            key="ultra"
+            label={ultra ? 'Ultracode ✓' : 'Ultracode'}
+            variant={ultra ? 'primary' : undefined}
+            dimColor={!ultra}
+            onPress={() => toggleUltracode($)}
+          />
+          <Box flexGrow={1} />
+          {route === 'agent' && (
+            <Button
+              key="iso"
+              label={choice.isolated ? 'Worktree ✓' : 'Worktree'}
+              variant={choice.isolated ? 'primary' : undefined}
+              dimColor={!choice.isolated}
+              onPress={() => update($, choiceA, c => ({ ...c, isolated: !c.isolated }))}
+            />
+          )}
+          {choice.isOverride && suggestion && <Button key="reset" label="↺ Sugestão" dimColor onPress={resetChoice} />}
+          {draft.trim() && !held && (
+            <Button key="ai" label={aiBusy ? 'Consultando…' : 'Haiku opina'} dimColor onPress={() => (aiBusy ? undefined : askHaiku($))} />
+          )}
+        </Box>
 
         {/* envio em espera */}
         {held && (
           <Box flexDirection="column" borderStyle="round" borderColor={sel.color} paddingX={1}>
-            <Text bold wrap="truncate-end">{clip(held.text, Math.max(30, cols - 8))}</Text>
+            <Box flexDirection="row" gap={1}>
+              <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
+              <Text bold>{fit(held.text, cols - 10)}</Text>
+            </Box>
             <Box flexDirection="row" gap={1} alignItems="center">
-              {badge(choice.model, 'pill-h')}
-              <Text bold>{effort}</Text>
-              <Text dimColor wrap="truncate-end">
-                → {dest}
-                {destNote} ·{' '}
-                {held.thinking
-                  ? 'consultando o Haiku…'
-                  : held.secondsLeft !== null
-                    ? `envia em ${held.secondsLeft}s`
-                    : 'aguardando você'}
-              </Text>
+              {pill(choice.model, effort, 'pill-h')}
+              <Text dimColor>{`→ ${dest}${destNote}`}</Text>
+              <Box flexDirection="row">
+                <Text color={sel.color}>{'━'.repeat(left)}</Text>
+                <Text dimColor>{'━'.repeat(COUNTDOWN - left)}</Text>
+              </Box>
+              <Text dimColor>{heldState}</Text>
               <Box flexGrow={1} />
               <Button
                 key="send-now"
@@ -960,12 +992,10 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {/* tarefas, todas juntas: conversa principal e agentes paralelos */}
+        {/* tarefas: conversa principal e agentes paralelos, uma linha cada */}
         {visibleTasks.length > 0 && (
           <Box flexDirection="column">
-            <Text dimColor wrap="truncate-end">
-              Tarefas · {running} em andamento · {doneCount} concluídas
-            </Text>
+            <Text dimColor>{fit(`Tarefas · ${running} em andamento · ${doneCount} concluídas`, cols - 2)}</Text>
             {visibleTasks.map(t => {
               const last = t.actions[t.actions.length - 1]
               const detail = isLive(t)
@@ -975,29 +1005,25 @@ export const register: Register = on => {
                 : t.error
                   ? t.error
                   : t.answer
-                    ? clip(t.answer, 160)
+                    ? t.answer
                     : t.status === 'stopped'
                       ? 'parado'
                       : ''
               return (
                 <Box key={`t-${t.id}`} flexDirection="row" gap={1} alignItems="center">
                   {dot(t)}
-                  {badge(t.model, `pill-${t.id}`)}
-                  <Box width={7}>
-                    <Text dimColor>{t.effort}</Text>
-                  </Box>
-                  <Box width={7}>
-                    <Text dimColor>{elapsed(t)}</Text>
-                  </Box>
-                  <Box flexGrow={1} flexShrink={1}>
-                    <Text wrap="truncate-end">
-                      <Text bold>{t.kind === 'main' ? 'Conversa: ' : ''}{t.title}</Text>
-                      <Text dimColor color={t.error ? 'error' : undefined}>
-                        {detail ? `  ↳ ${detail}` : ''}
-                      </Text>
-                    </Text>
-                  </Box>
-                  <Button key={`v-${t.id}`} label="Detalhes" dimColor onPress={() => update($, viewA, () => t.id)} />
+                  {pill(t.model, t.effort, `pill-${t.id}`)}
+                  <Text dimColor>{elapsed(t).padStart(6)}</Text>
+                  <Button
+                    key={`v-${t.id}`}
+                    label={fit(`${t.kind === 'main' ? 'Conversa · ' : ''}${t.title}`, titleCells)}
+                    plain
+                    onPress={() => update($, viewA, () => t.id)}
+                  />
+                  <Text dimColor color={t.error ? 'error' : undefined}>
+                    {detail ? fit(`› ${detail}`, detailCells) : ''}
+                  </Text>
+                  <Box flexGrow={1} />
                   {isLive(t) ? (
                     t.kind === 'agent' ? (
                       <Button key={`s-${t.id}`} label="Parar" dimColor onPress={() => stopTask($, t)} />
@@ -1005,7 +1031,8 @@ export const register: Register = on => {
                   ) : (
                     <Button
                       key={`r-${t.id}`}
-                      label="Dispensar"
+                      label="✕"
+                      plain
                       dimColor
                       onPress={() => update($, tasksA, list => list.filter(x => x.id !== t.id))}
                     />
@@ -1013,7 +1040,7 @@ export const register: Register = on => {
                 </Box>
               )
             })}
-            {tasks.length > shown && <Text dimColor>+ {tasks.length - shown} anteriores</Text>}
+            {tasks.length > shown && <Text dimColor>{`+ ${tasks.length - shown} anteriores`}</Text>}
           </Box>
         )}
       </Box>

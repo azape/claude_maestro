@@ -71,8 +71,8 @@ declare module 'claude-code' {
       lastRun: LastRun | null
       held: Held | null
       confirm: boolean
-      cards: boolean
       mainBusy: boolean
+      ultracode: boolean
     }
   }
 }
