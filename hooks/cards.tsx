@@ -57,7 +57,9 @@ const Cards: ClientModule<CardsProps, CardsState> = (props, surface) => {
     <Box flexDirection="row" gap={props.gap}>
       {props.cards.map((c, i) => {
         const hot = hover === i
-        const barN = Math.max(3, inner - 9)
+        // A barra e o percentual precisam caber numa linha: no desktop o traço é mais
+        // largo que uma célula, então a barra fica bem mais curta que o cartão.
+        const barN = Math.max(3, Math.floor((inner - 7) * 0.6))
         const filled = c.fit === null ? 0 : Math.round((c.fit / 100) * barN)
         return (
           <Box
@@ -81,8 +83,8 @@ const Cards: ClientModule<CardsProps, CardsState> = (props, surface) => {
                   <Text color={c.color}>{'━'.repeat(filled)}</Text>
                   <Text dimColor>{'━'.repeat(barN - filled)}</Text>
                 </Box>
-                <Text color={c.isSug ? c.color : undefined} dimColor={!c.isSug} bold={c.isSug}>
-                  {`${c.fit}%${c.isSug ? ' ★' : ''}`}
+                <Text color={c.isSug ? c.color : undefined} dimColor={!c.isSug} bold={c.isSug} wrap="truncate-end">
+                  {`${c.fit}%${c.isSug ? '\u00a0★' : ''}`}
                 </Text>
               </Box>
             ) : (

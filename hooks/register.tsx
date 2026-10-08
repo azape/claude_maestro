@@ -10,7 +10,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.6.2'
+const VERSION = '0.6.3'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -995,7 +995,7 @@ export const register: Register = on => {
     // (sem borda), o que deixa altura para as margens. Elas entram por prioridade:
     // acima e abaixo do "Rodar em", depois acima dos cartões e acima do esforço.
     const tiles = full && Boolean(Client)
-    const heldRows = held ? (isDesktop ? 2 : 4) : 0
+    const heldRows = held ? 4 : 0
     const base = 1 + (full ? (tiles ? 2 : 4) : 1) + 1 + 1 + heldRows
     // Reserva só o título e uma tarefa: as margens valem mais que linhas extras da lista.
     const taskWant = tasks.length ? 2 : 0
@@ -1136,15 +1136,15 @@ export const register: Register = on => {
           )}
         </Box>
 
-        {/* envio em espera: fundo na cor do modelo no desktop, borda no terminal */}
+        {/* envio em espera: contorno na cor do modelo (no desktop, também o fundo) */}
         {held && (
           <Box
             flexDirection="column"
             marginTop={gapBelow}
             paddingX={1}
-            {...(isDesktop
-              ? { backgroundColor: `${sel.color}24` }
-              : { borderStyle: 'round', borderColor: sel.color })}
+            borderStyle="round"
+            borderColor={sel.color}
+            backgroundColor={isDesktop ? `${sel.color}1a` : undefined}
           >
             <Box flexDirection="row" gap={1}>
               <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
