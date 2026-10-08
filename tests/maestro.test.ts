@@ -207,7 +207,7 @@ test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparece
   // A barra mostra só a mais recente; a anterior fica na lista completa.
   expect(await label(/^refatorar a arquitetura/)).toBe(true)
   expect(await label(/^Conversa · Verifique/)).toBe(false)
-  expect((await ui.find({ key: 'all-tasks' }))?.props.label).toBe('Ver todas as tarefas (2)')
+  expect((await ui.find({ key: 'all-tasks' }))?.props.label).toBe('Ver todas as tarefas (2) ›')
 
   await ui.press({ key: 'all-tasks' })
   expect(await ui.find({ type: 'Text', text: /^Tarefas \(2\)$/ })).toBeDefined()
@@ -552,10 +552,10 @@ test('cópia isolada: aparece quando a próxima tarefa vai em paralelo, com a fr
   expect(await ui.find({ key: 'iso' })).toBeUndefined()
   // a conversa fica ocupada: no modo Automático a próxima tarefa vai em paralelo
   await $.turn.start({ text: JIRA, turnId: 'b1' })
-  expect(await ui.find({ type: 'Text', text: 'Conversa ocupada: a próxima vai em paralelo.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Ocupada: a próxima vai em paralelo.' })).toBeDefined()
   expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Cópia isolada')
   await ui.press({ key: 'iso' })
   expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Cópia isolada ✓')
-  expect(await ui.find({ type: 'Text', text: /Agente edita numa cópia do repositório/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Edita numa cópia, não na sua pasta.' })).toBeDefined()
   await ui.unmount()
 })

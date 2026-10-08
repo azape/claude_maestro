@@ -34,7 +34,7 @@ A linha "Rodar em" define onde a tarefa roda, com uma frase explicando o modo es
 
 ### Lista de tarefas
 
-A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro), com modelo, esforço, tempo e o passo atual. Logo abaixo, **Ver todas as tarefas** abre a lista completa, com a conversa principal e os agentes paralelos, uma linha cada; se não couber, ela é paginada. Clicar num título abre os detalhes, que mostram a atividade completa e permitem falar com um agente sem pará-lo; **Voltar** retorna à lista e, de novo, à barra. **Parar** encerra um agente, **✕** tira uma tarefa encerrada da lista e **Limpar concluídas** tira todas de uma vez. Quando um agente termina, o resultado também chega à conversa principal.
+A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; durante a contagem de envio ela some se faltar altura, para não apertar os espaçamentos), com modelo, esforço, tempo e o passo atual. Logo abaixo, **Ver todas as tarefas** abre a lista completa, com a conversa principal e os agentes paralelos, uma linha cada; se não couber, ela é paginada. Clicar num título abre os detalhes, que mostram a atividade completa e permitem falar com um agente sem pará-lo; **Voltar** retorna à lista e, de novo, à barra. **Parar** encerra um agente, **✕** tira uma tarefa encerrada da lista e **Limpar concluídas** tira todas de uma vez. Quando um agente termina, o resultado também chega à conversa principal.
 
 ### Outros controles
 

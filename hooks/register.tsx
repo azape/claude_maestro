@@ -10,7 +10,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.6.6'
+const VERSION = '0.6.7'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -1050,7 +1050,7 @@ export const register: Register = on => {
 
     // Onde a tarefa roda: rótulo claro e uma frase dizendo o que acontece.
     const MODE_LABEL: Record<Mode, string> = { auto: 'Automático', here: 'Esta conversa', agent: 'Agente paralelo' }
-    const MODE_HINT_BUSY = 'Conversa ocupada: a próxima vai em paralelo.'
+    const MODE_HINT_BUSY = 'Ocupada: a próxima vai em paralelo.'
     const MODE_HINT: Record<Mode, string> = {
       auto: 'Livre: aqui. Ocupada: em paralelo.',
       here: 'Sempre aqui; só este turno muda.',
@@ -1060,7 +1060,7 @@ export const register: Register = on => {
     const modeHint =
       route === 'agent'
         ? choice.isolated
-          ? 'Agente edita numa cópia do repositório, sem mexer na sua pasta.'
+          ? 'Edita numa cópia, não na sua pasta.'
           : mode === 'auto'
             ? MODE_HINT_BUSY
             : MODE_HINT.agent
@@ -1136,20 +1136,27 @@ export const register: Register = on => {
       )
     }
 
-    // Espaço vertical entre os blocos. No desktop os cartões são blocos de 2 linhas
-    // (sem borda), o que deixa altura para as margens. Elas entram por prioridade:
-    // acima e abaixo do "Rodar em", depois acima dos cartões e acima do esforço.
+    // Espaço vertical entre os blocos. No desktop os cartões e o envio em espera são
+    // blocos com fundo, sem borda (borda custa duas linhas), o que deixa altura para
+    // as margens. Elas entram por prioridade: entre cartões e esforço, entre esforço e
+    // "Rodar em", acima do bloco seguinte e, por fim, entre o cabeçalho e os cartões.
     const tiles = full && Boolean(Client)
-    const heldRows = held ? 4 : 0
+    const heldBoxed = !isDesktop
+    const heldRows = held ? (heldBoxed ? 4 : 2) : 0
     const base = 1 + (full ? (tiles ? 2 : 4) : 1) + 1 + 1 + heldRows
     // A barra mostra só a tarefa mais recente e, abaixo, o acesso à lista completa.
-    const taskWant = tasks.length ? 2 : 0
-    const spare = Math.max(0, Math.min(4, rowsMax - base - taskWant))
-    const gapRodar = spare >= 1 ? 1 : 0
-    const gapBelow = spare >= 2 ? 1 : 0
-    const gapCards = spare >= 3 ? 1 : 0
-    const gapEffort = spare >= 4 ? 1 : 0
-    const latest = ordered[0]
+    // Durante a espera, só a linha da tarefa: a espera dura segundos.
+    // Durante a espera, a linha da tarefa só aparece se sobrar altura depois das margens.
+    const withAll = tasks.length > 0 && !held
+    const showLatest = tasks.length > 0 && (!held || rowsMax - base >= 5)
+    const taskWant = showLatest ? (withAll ? 2 : 1) : 0
+    const spare = Math.max(0, Math.min(5, rowsMax - base - taskWant))
+    const gapEffort = spare >= 1 ? 1 : 0
+    const gapRodar = spare >= 2 ? 1 : 0
+    const gapBelow = spare >= 3 ? 1 : 0
+    const gapCards = spare >= 4 ? 1 : 0
+    const gapTasks = held && spare >= 5 ? 1 : 0
+    const latest = showLatest ? ordered[0] : undefined
 
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
     const heldState = !held
@@ -1261,7 +1268,12 @@ export const register: Register = on => {
             {modeButton('here')}
             {modeButton('agent')}
           </Box>
-          <Text dimColor>{isDesktop && cols >= 80 ? modeHint : fit(modeHint, cols - 2 - 9 - 48 - (route === 'agent' ? 18 : 0) - 6)}</Text>
+          <Text dimColor>
+            {isDesktop
+              ? // texto proporcional: cabem cerca de 1,25 letra por célula
+                clip(modeHint, Math.max(8, Math.floor((cols - 2 - 11 - 39 - (route === 'agent' ? 15 : 0) - 2) * 1.25)))
+              : fit(modeHint, cols - 2 - 9 - 48 - (route === 'agent' ? 18 : 0) - 6)}
+          </Text>
           <Box flexGrow={1} />
           {route === 'agent' && (
             <Button
@@ -1274,15 +1286,15 @@ export const register: Register = on => {
           )}
         </Box>
 
-        {/* envio em espera: contorno na cor do modelo (no desktop, também o fundo) */}
+        {/* envio em espera: no desktop, bloco com fundo na cor do modelo; no terminal, contorno */}
         {held && (
           <Box
             flexDirection="column"
             marginTop={gapBelow}
             paddingX={1}
-            borderStyle="round"
-            borderColor={sel.color}
-            backgroundColor={isDesktop ? `${sel.color}1a` : undefined}
+            borderStyle={heldBoxed ? 'round' : undefined}
+            borderColor={heldBoxed ? sel.color : undefined}
+            backgroundColor={heldBoxed ? undefined : `${sel.color}26`}
           >
             <Box flexDirection="row" gap={1}>
               <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
@@ -1312,14 +1324,14 @@ export const register: Register = on => {
 
         {/* tarefas: só a mais recente; a lista completa abre como os detalhes */}
         {latest && (
-          <Box flexDirection="column" marginTop={held ? 0 : gapBelow}>
+          <Box flexDirection="column" marginTop={held ? gapTasks : gapBelow}>
             {taskRow(latest, false)}
+            {withAll && (
             <Box flexDirection="row" gap={2} alignItems="center">
               <Button
                 key="all-tasks"
-                label={tasks.length > 1 ? `Ver todas as tarefas (${tasks.length})` : 'Ver tarefas'}
+                label={tasks.length > 1 ? `Ver todas as tarefas (${tasks.length}) ›` : 'Ver tarefas ›'}
                 plain
-                dimColor
                 onPress={() => {
                   listPage = 0
                   return update($, viewA, () => LIST_VIEW)
@@ -1327,6 +1339,7 @@ export const register: Register = on => {
               />
               <Text dimColor>{fit(counts, cols - 40)}</Text>
             </Box>
+            )}
           </Box>
         )}
       </Box>
