@@ -2,111 +2,211 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { recommend } from '../hooks/recommend'
 
-const BAND = {
+const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
   props: {
     hasSurvey: false,
     isWorking: false,
-    maxRows: 30,
+    maxRows,
     bodyColumns: 120,
-    scroll: { offset: 0, bodyRows: 29 },
+    scroll: { offset: 0, bodyRows: maxRows - 1 },
     view: {},
   },
   viewport: { columns: 125, rows: 60 },
+})
+
+const SDK = { kind: 'sdk' as const }
+const JIRA = 'Verifique se existe algum retorno do Diego em algum ticket dele no Jira, nos GACs atrelados ao VOEP-7 ou novo'
+const REFACTOR = 'refatorar a arquitetura do módulo de pagamentos, tem uma race condition intermitente'
+const USAGE = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+
+// Tudo o que o motor responderia abaixo do mod, para a sessão poder iniciar.
+function engine(on: Parameters<Parameters<typeof test>[1]>[1]) {
+  mock.store(on)
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: 'ok' }))
+  on('agent.register', () => ({ value: 'ok' }))
+  on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
+  on('agent.list', () => ({ value: [] }))
 }
 
-const COMPOSER = { kind: 'composer' as const }
+const startSession = ($: Parameters<Parameters<typeof test>[1]>[0]) =>
+  $.session.start({ cwd: '/tmp', surface: 'desktop', isInteractive: true })
 
-test('heurística: mecânico vai para Haiku, dia a dia para Sonnet, difícil para Opus ou acima', async () => {
+test('heurística: consulta, mecânico, dia a dia e difícil caem nas faixas certas', async () => {
   expect(recommend('corrigir typo no README')?.model).toBe('haiku')
   expect(recommend('implementar endpoint POST /users com validação dos campos')?.model).toBe('sonnet')
+  const jira = recommend(JIRA)
+  expect(jira?.model).toBe('sonnet')
+  expect(jira?.effort).toBe('low')
   const hard = recommend(
     'refatorar a arquitetura do módulo de autenticação, tem uma race condition intermitente que ninguém sabe a causa raiz',
   )
   expect(['opus', 'fable']).toContain(hard?.model)
   expect(recommend('só analise e planeje a migração, sem alterar nada')?.planOnly).toBe(true)
+  expect(recommend('faça alguma coisa pra mim agora')?.confidence).toBe('baixa')
   expect(recommend('oi')).toBe(null)
 })
 
-test('a barra acompanha o campo nativo, aceita troca manual e despacha como agente', async ($, on) => {
-  mock.store(on)
-  // O que ficaria abaixo dos plugins: o editor aplica o trecho; o envio entra.
-  on('prompt.edit', ($, e) => {
-    const text = e.text.slice(0, e.start) + e.inputText + e.text.slice(e.end)
-    return { text, cursor: e.start + e.inputText.length }
-  })
-  on('prompt.submit', ($, e) => ({ text: e.text }))
-  on('agent.spawn', ($, e) => ({
-    deny: `tipo ${String((e as unknown as Record<string, unknown>).subagent_type ?? e.subagentType)}`,
-  }))
-
-  const type = (text: string) =>
-    $.prompt.edit({ origin: COMPOSER, text: '', cursor: 0, start: 0, end: 0, inputText: text })
-
+test('a barra aparece sozinha, sem /maestro, e cabe em pouco espaço', async ($, on) => {
+  engine(on)
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND })
-    expect(await ui.find({ type: 'Text', text: /Escreva a tarefa no campo abaixo/ })).toBeDefined()
-
-    await type('implementar endpoint POST /users com validação')
-    expect((await ui.find({ key: 'm-sonnet' }))?.props.variant).toBe('primary')
-    expect((await ui.find({ key: 'e-medium' }))?.props.variant).toBe('primary')
-
-    await ui.press({ key: 'm-opus' })
-    await ui.press({ key: 'e-xhigh' })
-    expect((await ui.find({ key: 'm-opus' }))?.props.variant).toBe('primary')
-    expect((await ui.find({ key: 'reset' }))).toBeDefined()
-
-    // modo agente: o envio vira um agente com o tipo maestro:<modelo>-<esforço>
-    await ui.press({ key: 'mode-agent' })
-    const r = await $.prompt.submit({ text: 'implementar endpoint POST /users com validação', origin: COMPOSER, wait: false })
-    expect(r.drop).toMatch(/agente Opus 5.5 · xhigh/)
-    expect(await ui.find({ type: 'Text', text: /tipo maestro:opus-xhigh$/ })).toBeDefined()
-
-    // recolher e abrir
-    await ui.press({ key: 'collapse' })
-    expect(await ui.find({ key: 'expand' })).toBeDefined()
-    await ui.press({ key: 'expand' })
-    await ui.press({ key: 'mode-here' })
-    await ui.unmount()
+    for (const rows of [30, 12, 6]) {
+      const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND(rows) })
+      expect((await ui.find({ key: 'mode-auto' }))?.props.variant).toBe('primary')
+      expect(await ui.find({ key: 'm-sonnet' })).toBeDefined()
+      expect(await ui.find({ key: 'collapse' })).toBeDefined()
+      await ui.unmount()
+    }
   }
 })
 
-test('modo nesta conversa: o turno principal roda com o modelo e esforço escolhidos', async ($, on) => {
-  mock.store(on)
-  on('prompt.edit', ($, e) => ({ text: e.inputText, cursor: e.inputText.length }))
-  on('prompt.submit', ($, e) => ({ text: e.text }))
+test('ao enviar uma tarefa: segura, sugere, o Haiku refina e envia sozinho após a contagem', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('model.complete', () => ({
+    value: {
+      isAnswered: true as const,
+      text: '{"model":"haiku","effort":"medium","reason":"Consulta de leitura no Jira"}',
+      usage: USAGE,
+    },
+  }))
+  const steps: string[] = []
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
-  const sent: string[] = []
   on('turn.step', async function* ($, e) {
-    sent.push(`${e.model}/${String(e.effort)}`)
+    steps.push(`${e.model}/${String(e.effort)}`)
     return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
   })
 
-  const task = 'corrigir typo no README'
-  await $.prompt.edit({ origin: COMPOSER, text: '', cursor: 0, start: 0, end: 0, inputText: task })
-  await $.prompt.submit({ text: task, origin: COMPOSER, wait: false })
-  const started = await $.turn.start({ text: task, turnId: 't1' })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+
+  const r = await $.prompt.submit({ text: JIRA, origin: SDK, wait: false })
+  expect(r.drop).toMatch(/Maestro/)
+  expect(submitted).toEqual([])
+  expect(await ui.find({ key: 'send-now' })).toBeDefined()
+
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /envia em 6s/ })).toBeDefined()
+  expect((await ui.find({ key: 'm-haiku' }))?.props.variant).toBe('primary')
+  expect((await ui.find({ key: 'e-medium' }))?.props.variant).toBe('primary')
+
+  await clock.advance(7000)
+  expect(submitted).toEqual([JIRA])
+  expect(await ui.find({ key: 'send-now' })).toBeUndefined()
+
+  const started = await $.turn.start({ text: JIRA, turnId: 'a1' })
   for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
-  expect(sent[0]).toMatch(/^claude-haiku-5-5\/(low|medium)$/)
+  expect(steps[0]).toBe('claude-haiku-5-5/medium')
+  await ui.unmount()
 })
 
-test('envio do app desktop, sem eventos de edição: ainda classifica e aplica no turno', async ($, on) => {
-  mock.store(on)
-  on('prompt.submit', ($, e) => ({ text: e.text }))
-  on('turn.start', ($, e) => ({ turnId: e.turnId }))
-  const sent: string[] = []
-  on('turn.step', async function* ($, e) {
-    sent.push(`${e.model}/${String(e.effort)}`)
-    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+test('trocar o modelo durante a espera pausa o envio até o clique', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
   })
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
 
-  const task = 'refatorar a arquitetura do módulo de pagamentos, tem uma race condition intermitente'
-  await $.prompt.submit({ text: task, origin: { kind: 'sdk' }, wait: false })
-  const started = await $.turn.start({ text: task, turnId: 't2' })
-  for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  await ui.press({ key: 'm-fable' })
+  await clock.advance(20000)
+  expect(submitted).toEqual([])
+  expect((await ui.find({ key: 'send-now' }))?.props.label).toBe('Enviar')
+
+  await ui.press({ key: 'send-now' })
+  expect(submitted).toEqual([REFACTOR])
+  await ui.unmount()
+})
+
+test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparecem na lista', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const types: string[] = []
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  on('agent.spawn', ($, e) => {
+    types.push(String((e as unknown as Record<string, unknown>).subagent_type))
+    return { model: 'claude-opus-5-5', agentId: 'ag1' }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+
+  // a conversa principal começa uma tarefa e segue ocupada
+  const started = await $.turn.start({ text: JIRA, turnId: 'm1' })
+  for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
-  expect(sent[0]).toMatch(/^claude-(opus-5-5|fable-5-1)\//)
+  expect(await ui.find({ type: 'Text', text: /Conversa: Verifique se existe/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Conversa ocupada/ })).toBeDefined()
+
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /agente paralelo \(conversa ocupada\)/ })).toBeDefined()
+  await ui.press({ key: 'send-now' })
+
+  expect(types.length).toBe(1)
+  expect(types[0]).toMatch(/^maestro:(opus|fable)-/)
+  expect(await ui.find({ type: 'Text', text: /refatorar a arquitetura/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Conversa: Verifique/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('escolha manual não pede confirmação e respostas curtas seguem na conversa', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  const seen: string[] = []
+  on('prompt.submit', ($, e) => {
+    seen.push(e.text)
+    return { text: e.text }
+  })
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  const steps: string[] = []
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+
+  // curta: passa direto, no modelo da sessão
+  const short = await $.prompt.submit({ text: 'sim, pode aplicar', origin: SDK, wait: false })
+  expect(short.drop).toBeUndefined()
+  const t0 = await $.turn.start({ text: 'sim, pode aplicar', turnId: 's1' })
+  for await (const _ of $.turn.step({ turnId: t0.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[0]).toBe('claude-opus-5-5/high')
+  await $.turn.complete({ turnId: 's1', answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
+
+  // manual: já escolhido, sem contenção
+  await ui.press({ key: 'm-haiku' })
+  await ui.press({ key: 'e-low' })
+  const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r.drop).toBeUndefined()
+  expect(seen).toContain(REFACTOR)
+  const t1 = await $.turn.start({ text: REFACTOR, turnId: 's2' })
+  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[1]).toBe('claude-haiku-5-5/low')
+  await ui.unmount()
 })

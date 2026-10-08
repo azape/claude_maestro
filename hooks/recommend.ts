@@ -7,6 +7,11 @@ type Rule = { re: RegExp; d: number; why: string }
 const RULES: Rule[] = [
   { re: /\b(typo|erro de digita|renome|rename|formata|prettier|lint|coment[aá]ri|docstring|readme|mensagem de commit|commit message|changelog|traduz|translate|bump)/i, d: -22, why: 'Tarefa mecânica e localizada' },
   { re: /\b(explica|explain|o que (faz|é)|what does|resum|summari[sz]|lista(r)? |list the|onde fica|where is|encontr|find )/i, d: -14, why: 'Leitura ou busca, sem mudança complexa' },
+  { re: /\b(verifi[cq]|confer[ei]|consult[ae]|existe (algum|alguma)|tem (algum|alguma)|check (if|whether)|is there|look (up|for))/i, d: -4, why: 'Consulta ou verificação' },
+  { re: /\b(jira|ticket|issue|confluence|slack|notion|e-?mail|calend[aá]rio|planilha|spreadsheet|drive|crm)\b/i, d: 2, why: 'Várias consultas em ferramentas externas' },
+  { re: /\b(resum[aeio]|summari[sz]e|extrai|extract|compar[ae])/i, d: -8, why: 'Leitura e resumo' },
+  { re: /\b(analis[ae]|investig|diagnostic|por que|why|motivo)/i, d: 8, why: 'Exige análise' },
+  { re: /\b(planej|roadmap|estrat[eé]g|proposta|propose|escopo)/i, d: 12, why: 'Planejamento e decisão' },
   { re: /\b(implementa|implement|cria(r)? |adiciona|add |endpoint|rota|route|componente|component|crud|formul[aá]rio|valida[cç])/i, d: 10, why: 'Implementação de funcionalidade' },
   { re: /\b(corrig|conserta|fix|bug|quebr|broken|falha|n[aã]o funciona)/i, d: 8, why: 'Correção de bug' },
   { re: /\b(testes?|tests?|spec|cobertura|coverage)\b/i, d: 5, why: 'Escrita de testes' },
@@ -27,13 +32,14 @@ const BASE = 32
 const SPREAD = 16
 
 function bandFor(score: number): { model: ModelId; effort: Effort } {
-  if (score < 18) return { model: 'haiku', effort: 'low' }
-  if (score < 30) return { model: 'haiku', effort: 'medium' }
-  if (score < 44) return { model: 'sonnet', effort: 'medium' }
-  if (score < 56) return { model: 'sonnet', effort: 'high' }
-  if (score < 68) return { model: 'opus', effort: 'high' }
-  if (score < 82) return { model: 'opus', effort: 'xhigh' }
-  if (score < 92) return { model: 'fable', effort: 'xhigh' }
+  if (score < 14) return { model: 'haiku', effort: 'low' }
+  if (score < 26) return { model: 'haiku', effort: 'medium' }
+  if (score < 36) return { model: 'sonnet', effort: 'low' }
+  if (score < 46) return { model: 'sonnet', effort: 'medium' }
+  if (score < 58) return { model: 'sonnet', effort: 'high' }
+  if (score < 70) return { model: 'opus', effort: 'high' }
+  if (score < 83) return { model: 'opus', effort: 'xhigh' }
+  if (score < 93) return { model: 'fable', effort: 'xhigh' }
   return { model: 'fable', effort: 'max' }
 }
 
@@ -95,6 +101,7 @@ export function recommend(text: string): Suggestion | null {
     reasons,
     fits,
     planOnly: PLAN_ONLY.test(t),
+    confidence: hits.length === 0 ? 'baixa' : 'alta',
     source: 'heuristica',
   }
 }
@@ -105,6 +112,7 @@ const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 export const AI_PROMPT = (task: string) => `Você escolhe o modelo Claude e o nível de esforço para uma tarefa de programação no Claude Code.
 Modelos: haiku (mecânico: renomear, formatar, explicar, buscar), sonnet (dia a dia: features, bugs comuns, testes, revisão), opus (complexo: arquitetura, refatoração grande, bugs difíceis, segurança), fable (fronteira: escopo enorme, problemas que resistiram).
 Esforços: low, medium, high, xhigh, max. Escolha o menor que resolve bem.
+Considere se a tarefa mexe em código, usa ferramentas externas (Jira, Slack, e-mail) em vários passos, ou é só leitura e resumo.
 Responda SOMENTE com JSON: {"model":"...","effort":"...","reason":"uma frase curta em português"}
 
 Tarefa:
@@ -123,6 +131,7 @@ export function parseAi(text: string, base: Suggestion): Suggestion | null {
       model: id,
       effort: fitEffort(id, ef),
       reasons: [j.reason?.slice(0, 160) || 'Opinião do Haiku'],
+      confidence: 'alta',
       source: 'haiku',
     }
   } catch {

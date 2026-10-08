@@ -1,0 +1,76 @@
+import type { Mode, Task } from '../types'
+
+export const uid = () => Math.random().toString(36).slice(2, 10)
+
+export function titleOf(prompt: string): string {
+  const first = prompt.trim().split('\n')[0] ?? ''
+  return first.length > 90 ? first.slice(0, 89) + '…' : first
+}
+
+export function clip(s: string, n: number): string {
+  const one = s.replace(/\s+/g, ' ').trim()
+  return one.length > n ? one.slice(0, Math.max(1, n - 1)) + '…' : one
+}
+
+export function fmtDur(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(s / 60)
+  const h = Math.floor(m / 60)
+  const pad = (x: number) => String(x).padStart(2, '0')
+  return h > 0 ? `${h}h${pad(m % 60)}` : m > 0 ? `${m}m${pad(s % 60)}s` : `${s}s`
+}
+
+export function fmtTok(n?: number): string {
+  if (n === undefined) return '0'
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+}
+
+export const isLive = (t: Task) => t.status === 'running' || t.status === 'starting'
+
+// Quem envia: a pessoa no terminal, no app desktop (SDK) ou pelo Remote Control (bridge).
+export const isPerson = (kind?: string) =>
+  kind === undefined || kind === 'composer' || kind === 'sdk' || kind === 'bridge'
+
+// Respostas curtas ("sim", "pode aplicar") seguem na conversa; só tarefas passam pelo Maestro.
+export const isTaskText = (t: string) => t.length >= 25 || t.split(/\s+/).length >= 5
+
+export function resolveRoute(mode: Mode, mainBusy: boolean): 'main' | 'agent' {
+  if (mode === 'agent') return 'agent'
+  if (mode === 'here') return 'main'
+  return mainBusy ? 'agent' : 'main'
+}
+
+export function describeTool(e: Record<string, unknown>): string {
+  const tool = String(e.tool)
+  const s = (k: string) => (typeof e[k] === 'string' ? (e[k] as string) : '')
+  const short = (p: string) => p.split('/').slice(-2).join('/')
+  switch (tool) {
+    case 'Read':
+      return `Lendo ${short(s('file_path'))}`
+    case 'Write':
+      return `Criando ${short(s('file_path'))}`
+    case 'Edit':
+    case 'NotebookEdit':
+      return `Editando ${short(s('file_path') || s('notebook_path'))}`
+    case 'Bash':
+      return `$ ${s('command')}`
+    case 'Grep':
+      return `Buscando "${s('pattern')}"`
+    case 'Glob':
+      return `Listando ${s('pattern')}`
+    case 'WebFetch':
+      return `Abrindo ${s('url')}`
+    case 'WebSearch':
+      return `Pesquisando ${s('query')}`
+    case 'Agent':
+      return `Subagente: ${s('description')}`
+    case 'TodoWrite':
+    case 'TaskCreate':
+    case 'TaskUpdate':
+      return 'Atualizando o plano'
+    default:
+      return tool.startsWith('mcp__')
+        ? tool.replace(/^mcp__/, '').replace(/__/g, ': ').replace(/_/g, ' ')
+        : tool
+  }
+}

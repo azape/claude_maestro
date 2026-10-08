@@ -1,29 +1,43 @@
 # Maestro
 
-Mod para o Claude Code que acaba com o "tudo no mesmo modelo". Uma barra fixa acima do campo de mensagem sugere modelo e esforço para cada tarefa enquanto você digita, e você decide se ela roda nesta conversa ou como agente em paralelo.
+Mod para o Claude Code que acaba com o "tudo no mesmo modelo". Uma barra acima do campo de mensagem sugere modelo e esforço para cada tarefa, deixa você confirmar ou trocar, e roda a tarefa na conversa ou como agente em paralelo, com todas as tarefas visíveis numa lista só.
 
 ## Como usar
 
-Escreva a tarefa no campo de mensagem normal. A barra acompanha o que você digita e mostra:
+A barra aparece sozinha ao abrir a sessão. Escreva a tarefa no campo de mensagem normal e envie:
 
-- **Sugestão** com o motivo (ex.: "Opus 5.5 · high · Refatoração mexe em vários pontos").
-- **Cartões dos modelos** (Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.1) com cor, custo e aderência à tarefa.
-- **Modelo e esforço** em botões. Clique para trocar; "Voltar à sugestão" desfaz. Com a barra em foco, as teclas 1 a 4 escolhem o modelo.
-- **Segunda opinião (Haiku)** quando a sugestão parecer duvidosa.
+1. **O Maestro segura o envio** e mostra a sugestão com o motivo. O Haiku refina a escolha em um ou dois segundos.
+2. **Contagem de 6 segundos**: se você não fizer nada, a tarefa segue com o modelo e o esforço sugeridos. Mexer em modelo ou esforço pausa a contagem e o botão vira "Enviar". "Cancelar" descarta.
+3. Se você já escolheu modelo e esforço na barra antes de enviar, o envio é direto, sem contagem.
 
-Ao apertar Enter, vale o modo escolhido no canto da barra:
+Respostas curtas ("sim, pode aplicar") e mensagens com anexo não passam pelo Maestro: seguem a conversa no modelo da sessão.
 
-- **Nesta conversa**: o turno roda aqui mesmo, com o modelo e o esforço escolhidos. A barra de status mostra com qual modelo a resposta está sendo gerada.
-- **Agente paralelo**: a tarefa vira um agente em segundo plano e o campo fica livre para a próxima. Cada agente aparece na barra com cor, tempo e passo atual. Em **Detalhes** você vê a atividade completa e o relatório, e pode falar com o agente sem pará-lo. Ligue **Worktree isolada** quando várias tarefas mexerem no mesmo repositório.
+No terminal, onde o campo de mensagem é visível ao mod, a sugestão também aparece enquanto você digita. No app desktop o campo é do app, então a sugestão vem ao enviar.
 
-`/maestro` recolhe ou abre a barra. `/maestro-run <tarefa>` despacha um agente direto, sem passar pelo campo.
+### Destino da tarefa
+
+- **Auto** (padrão): se a conversa está livre, a tarefa roda nela; se está ocupada, vira um agente em paralelo, sem interromper a tarefa atual.
+- **Aqui**: sempre na conversa principal, com o modelo e o esforço escolhidos só para aquele turno.
+- **Paralelo**: sempre um agente em segundo plano. "Worktree isolada" evita conflito quando vários agentes mexem no mesmo repositório.
+
+### Lista de tarefas
+
+A conversa principal e os agentes paralelos aparecem juntos, cada um com modelo, esforço, tempo e o passo atual. **Detalhes** mostra a atividade completa e permite falar com um agente sem pará-lo. **Parar** encerra um agente. Quando um agente termina, o resultado também chega à conversa principal.
+
+### Outros controles
+
+- **Confirmar**: liga ou desliga a contenção antes do envio.
+- **Comparar modelos** (desktop): cartões com custo e aderência à tarefa.
+- **Recolher** ou `/maestro`: esconde e mostra a barra.
+- `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável).
+- `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.
 
 ## Como funciona por baixo
 
-- A sugestão é uma heurística local (pistas em português e inglês, tamanho da descrição, arquivos citados) que roda a cada tecla, sem custo. Ajuste em `hooks/recommend.ts`; o catálogo de modelos fica em `hooks/models.ts`.
-- **Nesta conversa** troca modelo e esforço só das requisições daquele turno (hook `turn.step`). O modelo padrão da sessão não muda.
-- **Agente paralelo** usa tipos de agente `maestro:<modelo>-<esforço>[-wt]`, registrados na abertura da sessão e escondidos do modelo principal. Os agentes herdam o modo de permissão da sessão e leem o CLAUDE.md / AGENTS.md do repo.
-- Modo e barra recolhida ficam salvos entre sessões.
+- A sugestão local é uma heurística (pistas em português e inglês, tamanho da descrição, arquivos citados) e roda sem custo. Ajuste em `hooks/recommend.ts`; o catálogo de modelos fica em `hooks/models.ts`.
+- **Na conversa**, modelo e esforço são trocados só nas requisições daquele turno (hook `turn.step`). O modelo padrão da sessão não muda.
+- **Agente paralelo** usa tipos `maestro:<modelo>-<esforço>[-wt]`, registrados ao abrir a sessão e escondidos do modelo principal. Os agentes herdam o modo de permissão da sessão e leem o CLAUDE.md e o AGENTS.md do repositório.
+- Destino e confirmação ficam salvos entre sessões.
 
 ## Instalar
 

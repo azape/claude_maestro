@@ -1,6 +1,6 @@
 export type ModelId = 'haiku' | 'sonnet' | 'opus' | 'fable'
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-export type Mode = 'here' | 'agent'
+export type Mode = 'auto' | 'here' | 'agent'
 
 export type Suggestion = {
   model: ModelId
@@ -9,8 +9,8 @@ export type Suggestion = {
   reasons: string[]
   fits: Record<ModelId, number>
   planOnly: boolean
+  confidence: 'alta' | 'baixa'
   source: 'heuristica' | 'haiku'
-  note?: string
 }
 
 export type Choice = {
@@ -26,10 +26,12 @@ export type TaskStatus = 'starting' | 'running' | 'done' | 'error' | 'stopped'
 
 export type Task = {
   id: string
+  kind: 'main' | 'agent'
   agentId?: string
+  turnId?: string
   prompt: string
   title: string
-  model: ModelId
+  model: ModelId | 'other'
   effort: Effort
   isolated: boolean
   status: TaskStatus
@@ -42,6 +44,14 @@ export type Task = {
   tokensIn?: number
   tokensOut?: number
   actualModel?: string
+}
+
+export type Held = {
+  id: string
+  text: string
+  thinking: boolean
+  paused: boolean
+  secondsLeft: number | null
 }
 
 export type LastRun = { model: ModelId; effort: Effort; isLive: boolean }
@@ -59,6 +69,10 @@ declare module 'claude-code' {
       mode: Mode
       collapsed: boolean
       lastRun: LastRun | null
+      held: Held | null
+      confirm: boolean
+      cards: boolean
+      mainBusy: boolean
     }
   }
 }

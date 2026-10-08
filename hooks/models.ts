@@ -83,8 +83,21 @@ export const EFFORT_HINT: Record<Effort, string> = {
 
 export const EFFORT_LEVEL: Record<Effort, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 }
 
-export function model(id: ModelId): ModelInfo {
-  return MODELS.find(m => m.id === id) ?? MODELS[1]!
+const OTHER: ModelInfo = {
+  ...MODELS[1]!,
+  name: 'Sessão',
+  fullId: '',
+  tagline: 'modelo padrão da sessão',
+  color: '#8b8b93',
+}
+
+export function model(id: string): ModelInfo {
+  return MODELS.find(m => m.id === id) ?? OTHER
+}
+
+// "claude-opus-5-5" -> "opus"
+export function family(fullId: string): ModelId | undefined {
+  return MODELS.find(m => fullId.toLowerCase().includes(m.id))?.id
 }
 
 export function agentType(id: ModelId, effort: Effort, isolated: boolean): string {
