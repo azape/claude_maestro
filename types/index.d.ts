@@ -1,5 +1,6 @@
 export type ModelId = 'haiku' | 'sonnet' | 'opus' | 'fable'
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type Mode = 'here' | 'agent'
 
 export type Suggestion = {
   model: ModelId
@@ -43,6 +44,8 @@ export type Task = {
   actualModel?: string
 }
 
+export type LastRun = { model: ModelId; effort: Effort; isLive: boolean }
+
 declare module 'claude-code' {
   interface PluginState {
     maestro: {
@@ -53,6 +56,9 @@ declare module 'claude-code' {
       view: string
       now: number
       aiBusy: boolean
+      mode: Mode
+      collapsed: boolean
+      lastRun: LastRun | null
     }
   }
 }

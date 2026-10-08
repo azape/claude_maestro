@@ -73,13 +73,15 @@ export const MODELS: ModelInfo[] = [
   },
 ]
 
-export const EFFORT_LABEL: Record<Effort, string> = {
-  low: 'low',
-  medium: 'medium',
-  high: 'high',
-  xhigh: 'xhigh',
-  max: 'max',
+export const EFFORT_HINT: Record<Effort, string> = {
+  low: 'resposta direta, quase sem raciocínio',
+  medium: 'equilíbrio entre velocidade e cuidado',
+  high: 'pensa antes de agir, revisa o próprio trabalho',
+  xhigh: 'raciocínio longo para problemas difíceis',
+  max: 'tudo que o modelo tem, mais lento e caro',
 }
+
+export const EFFORT_LEVEL: Record<Effort, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 }
 
 export function model(id: ModelId): ModelInfo {
   return MODELS.find(m => m.id === id) ?? MODELS[1]!
