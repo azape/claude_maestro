@@ -10,7 +10,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.6.5'
+const VERSION = '0.6.6'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -68,6 +68,9 @@ const early = new Map<string, Action[]>()
 let currentMain: string | null = null
 let observedDraft = false
 let bandRenders = 0
+const LIST_VIEW = '__list'
+// Página atual da lista de tarefas (0 = mais recentes).
+let listPage = 0
 let lastBand: { surface: string; maxRows: number; cols: number; at: number } | null = null
 
 // ── Ações ────────────────────────────────────────────────────────────────
@@ -876,6 +879,60 @@ export const register: Register = on => {
       </Text>
     )
 
+    // Mais recente primeiro, com as que estão rodando no topo.
+    const ordered = [...tasks].sort((a, b) => Number(isLive(b)) - Number(isLive(a)) || b.startedAt - a.startedAt)
+    const taskRest = cols - 2 - 2 - 9 - 7 - 8 - 8
+    const titleCells = Math.min(44, Math.floor(taskRest * 0.5))
+    const detailCells = Math.max(8, taskRest - titleCells - 2)
+    const counts = `${running} em andamento · ${doneCount} ${doneCount === 1 ? 'concluída' : 'concluídas'}`
+
+    // Uma linha de tarefa: estado, modelo, tempo, título (abre os detalhes), passo atual.
+    // "fromList" faz o Voltar do detalhe retornar à lista em vez da barra.
+    const taskRow = (t: Task, fromList: boolean): RenderElement => {
+      const last = t.actions[t.actions.length - 1]
+      const detail = isLive(t)
+        ? last
+          ? last.text
+          : 'analisando…'
+        : t.error
+          ? t.error
+          : t.answer
+            ? t.answer
+            : t.status === 'stopped'
+              ? 'parado'
+              : ''
+      return (
+        <Box key={`t-${t.id}`} flexDirection="row" gap={1} alignItems="center">
+          {dot(t)}
+          {pill(t.model, t.effort, `pill-${t.id}`, t.ultra)}
+          <Text dimColor>{elapsed(t).padStart(6)}</Text>
+          <Button
+            key={`v-${t.id}`}
+            label={fit(`${t.kind === 'main' ? 'Conversa · ' : ''}${t.title}`, titleCells)}
+            plain
+            onPress={() => update($, viewA, () => (fromList ? `${LIST_VIEW}/${t.id}` : t.id))}
+          />
+          <Text dimColor color={t.error ? 'error' : undefined}>
+            {detail ? fit(`› ${detail}`, detailCells) : ''}
+          </Text>
+          <Box flexGrow={1} />
+          {isLive(t) ? (
+            t.kind === 'agent' ? (
+              <Button key={`s-${t.id}`} label="Parar" dimColor onPress={() => stopTask($, t)} />
+            ) : null
+          ) : (
+            <Button
+              key={`r-${t.id}`}
+              label="✕"
+              plain
+              dimColor
+              onPress={() => update($, tasksA, list => list.filter(x => x.id !== t.id))}
+            />
+          )}
+        </Box>
+      )
+    }
+
     // ── Recolhido: uma linha ────────────────────────────────────────────
     if (collapsed) {
       const info = `${mode === 'auto' ? 'automático' : mode === 'here' ? 'esta conversa' : 'agente paralelo'}${running ? ` · ${running} em andamento` : ''}${held ? ' · aguardando envio' : ''}`
@@ -891,7 +948,9 @@ export const register: Register = on => {
     }
 
     // ── Detalhe de uma tarefa ───────────────────────────────────────────
-    const focused = view ? tasks.find(t => t.id === view) : undefined
+    const inList = view === LIST_VIEW || view.startsWith(`${LIST_VIEW}/`)
+    const focusId = view.startsWith(`${LIST_VIEW}/`) ? view.slice(LIST_VIEW.length + 1) : inList ? '' : view
+    const focused = focusId ? tasks.find(t => t.id === focusId) : undefined
     if (focused) {
       const t = focused
       const m = model(t.model)
@@ -903,7 +962,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" paddingX={1}>
           <Box flexDirection="row" gap={1} alignItems="center">
-            <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => '')} />
+            <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => (inList ? LIST_VIEW : ''))} />
             {pill(t.model, t.effort, 'pill-d', t.ultra)}
             <Text dimColor>{fit(meta, cols - 40)}</Text>
             <Box flexGrow={1} />
@@ -929,6 +988,45 @@ export const register: Register = on => {
               onSubmit={v => sendToTask($, t, v)}
             />
           )}
+        </Box>
+      )
+    }
+
+    // ── Lista de todas as tarefas ───────────────────────────────────────
+    if (inList && tasks.length > 0) {
+      const listGap = rowsMax >= 6 ? 1 : 0
+      const perPage = Math.max(1, rowsMax - 1 - listGap)
+      const pages = Math.max(1, Math.ceil(ordered.length / perPage))
+      listPage = Math.min(listPage, pages - 1)
+      const pageTasks = ordered.slice(listPage * perPage, (listPage + 1) * perPage)
+      const turn = (d: number) => {
+        listPage = Math.max(0, Math.min(pages - 1, listPage + d))
+        $.ui.invalidate('ui.render')
+      }
+      const finished = tasks.filter(t => !isLive(t)).length
+      return (
+        <Box flexDirection="column" paddingX={1}>
+          <Box flexDirection="row" gap={2} alignItems="center">
+            <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => '')} />
+            <Text bold>{`Tarefas (${tasks.length})`}</Text>
+            <Text dimColor>{fit(counts, cols - 60)}</Text>
+            <Box flexGrow={1} />
+            {pages > 1 && <Text dimColor>{`página ${listPage + 1} de ${pages}`}</Text>}
+            {pages > 1 && listPage > 0 && <Button key="pg-prev" label="‹ Recentes" dimColor onPress={() => turn(-1)} />}
+            {pages > 1 && listPage < pages - 1 && <Button key="pg-next" label="Anteriores ›" dimColor onPress={() => turn(1)} />}
+            {finished > 0 && (
+              <Button
+                key="clear-done"
+                label="Limpar concluídas"
+                plain
+                dimColor
+                onPress={() => update($, tasksA, list => list.filter(isLive))}
+              />
+            )}
+          </Box>
+          <Box flexDirection="column" marginTop={listGap}>
+            {pageTasks.map(t => taskRow(t, true))}
+          </Box>
         </Box>
       )
     }
@@ -1044,17 +1142,14 @@ export const register: Register = on => {
     const tiles = full && Boolean(Client)
     const heldRows = held ? 4 : 0
     const base = 1 + (full ? (tiles ? 2 : 4) : 1) + 1 + 1 + heldRows
-    // Reserva só o título e uma tarefa: as margens valem mais que linhas extras da lista.
+    // A barra mostra só a tarefa mais recente e, abaixo, o acesso à lista completa.
     const taskWant = tasks.length ? 2 : 0
     const spare = Math.max(0, Math.min(4, rowsMax - base - taskWant))
     const gapRodar = spare >= 1 ? 1 : 0
     const gapBelow = spare >= 2 ? 1 : 0
     const gapCards = spare >= 3 ? 1 : 0
     const gapEffort = spare >= 4 ? 1 : 0
-    const room = rowsMax - base - spare - 1
-    const ordered = [...tasks].sort((a, b) => Number(isLive(b)) - Number(isLive(a)))
-    const shown = tasks.length === 0 ? 0 : Math.max(1, Math.min(5, room, tasks.length))
-    const visibleTasks = ordered.slice(0, shown)
+    const latest = ordered[0]
 
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
     const heldState = !held
@@ -1064,10 +1159,6 @@ export const register: Register = on => {
         : held.secondsLeft !== null
           ? `envia em ${held.secondsLeft}s`
           : 'aguardando você'
-
-    const taskRest = cols - 2 - 2 - 9 - 7 - 8 - 8
-    const titleCells = Math.min(44, Math.floor(taskRest * 0.5))
-    const detailCells = Math.max(8, taskRest - titleCells - 2)
 
     return (
       <Box flexDirection="column" paddingX={1}>
@@ -1219,55 +1310,23 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {/* tarefas: conversa principal e agentes paralelos, uma linha cada */}
-        {visibleTasks.length > 0 && (
+        {/* tarefas: só a mais recente; a lista completa abre como os detalhes */}
+        {latest && (
           <Box flexDirection="column" marginTop={held ? 0 : gapBelow}>
-            <Text dimColor>{fit(`Tarefas · ${running} em andamento · ${doneCount} concluídas`, cols - 2)}</Text>
-            {visibleTasks.map(t => {
-              const last = t.actions[t.actions.length - 1]
-              const detail = isLive(t)
-                ? last
-                  ? last.text
-                  : 'analisando…'
-                : t.error
-                  ? t.error
-                  : t.answer
-                    ? t.answer
-                    : t.status === 'stopped'
-                      ? 'parado'
-                      : ''
-              return (
-                <Box key={`t-${t.id}`} flexDirection="row" gap={1} alignItems="center">
-                  {dot(t)}
-                  {pill(t.model, t.effort, `pill-${t.id}`, t.ultra)}
-                  <Text dimColor>{elapsed(t).padStart(6)}</Text>
-                  <Button
-                    key={`v-${t.id}`}
-                    label={fit(`${t.kind === 'main' ? 'Conversa · ' : ''}${t.title}`, titleCells)}
-                    plain
-                    onPress={() => update($, viewA, () => t.id)}
-                  />
-                  <Text dimColor color={t.error ? 'error' : undefined}>
-                    {detail ? fit(`› ${detail}`, detailCells) : ''}
-                  </Text>
-                  <Box flexGrow={1} />
-                  {isLive(t) ? (
-                    t.kind === 'agent' ? (
-                      <Button key={`s-${t.id}`} label="Parar" dimColor onPress={() => stopTask($, t)} />
-                    ) : null
-                  ) : (
-                    <Button
-                      key={`r-${t.id}`}
-                      label="✕"
-                      plain
-                      dimColor
-                      onPress={() => update($, tasksA, list => list.filter(x => x.id !== t.id))}
-                    />
-                  )}
-                </Box>
-              )
-            })}
-            {tasks.length > shown && <Text dimColor>{`+ ${tasks.length - shown} anteriores`}</Text>}
+            {taskRow(latest, false)}
+            <Box flexDirection="row" gap={2} alignItems="center">
+              <Button
+                key="all-tasks"
+                label={tasks.length > 1 ? `Ver todas as tarefas (${tasks.length})` : 'Ver tarefas'}
+                plain
+                dimColor
+                onPress={() => {
+                  listPage = 0
+                  return update($, viewA, () => LIST_VIEW)
+                }}
+              />
+              <Text dimColor>{fit(counts, cols - 40)}</Text>
+            </Box>
           </Box>
         )}
       </Box>

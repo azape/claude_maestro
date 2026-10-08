@@ -204,14 +204,25 @@ test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparece
 
   expect(types.length).toBe(1)
   expect(types[0]).toMatch(/^maestro:(opus|fable)-/)
+  // A barra mostra só a mais recente; a anterior fica na lista completa.
+  expect(await label(/^refatorar a arquitetura/)).toBe(true)
+  expect(await label(/^Conversa · Verifique/)).toBe(false)
+  expect((await ui.find({ key: 'all-tasks' }))?.props.label).toBe('Ver todas as tarefas (2)')
+
+  await ui.press({ key: 'all-tasks' })
+  expect(await ui.find({ type: 'Text', text: /^Tarefas \(2\)$/ })).toBeDefined()
   expect(await label(/^refatorar a arquitetura/)).toBe(true)
   expect(await label(/^Conversa · Verifique/)).toBe(true)
-  // Detalhes ao clicar no título
+
+  // Detalhes ao clicar no título; Voltar retorna à lista e, de novo, à barra
   const row = (await ui.findAll({ type: 'Button' })).find(b => /^refatorar/.test(String(b.props.label)))
   await ui.press({ key: String(row?.key) })
-  expect(await ui.find({ key: 'back' })).toBeDefined()
   expect(await ui.find({ key: 'stop' })).toBeDefined()
   await ui.press({ key: 'back' })
+  expect(await ui.find({ type: 'Text', text: /^Tarefas \(2\)$/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'all-tasks' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Tarefas \(2\)$/ })).toBeUndefined()
   await ui.unmount()
 })
 
