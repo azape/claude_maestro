@@ -10,7 +10,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.6.1'
+const VERSION = '0.6.2'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -926,7 +926,6 @@ export const register: Register = on => {
     if (held?.thinking) status = 'Consultando o Haiku para escolher o modelo…'
     else if (suggestion) {
       status = `${suggestion.source === 'haiku' ? 'Haiku sugere' : 'Sugestão'}: ${suggestion.reasons.join(' · ')}`
-      if (suggestion.score >= 82 && !ultra && route === 'main') status += ' · considere Ultracode'
     } else if (mainBusy && mode === 'auto') status = 'Conversa ocupada: a próxima tarefa vai para um agente paralelo'
     else status = 'Envie a tarefa no campo abaixo: eu sugiro modelo e esforço antes de rodar'
     const statusCells = cols - 2 - 12 - 14 - (wide ? 16 : 0) - 4

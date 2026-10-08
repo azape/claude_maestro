@@ -438,7 +438,31 @@ test('/maestro calibrar mostra a tabela com heurística e Haiku', async ($, on) 
   await startSession($)
   const r = await $.command.run({ command: 'maestro', args: 'calibrar' })
   expect(r.text).toMatch(/Calibração das sugestões/)
-  expect(r.text).toMatch(/\| opus \| ✓ opus · high \| ✓ opus · high \|/)
-  expect(r.text).toMatch(/\| fable \| .* \| ✓ fable · high \|/)
+  expect(r.text).toMatch(/\| opus \| ✓ opus · medium \| ✓ opus · medium \|/)
+  expect(r.text).toMatch(/\| fable \| .* \| ✓ fable · medium \|/)
   expect(r.text).toMatch(/Haiku acertou 10 de 13/)
+})
+
+test('sugestões automáticas: Opus e Fable ficam em medium; manual continua livre', async ($, on) => {
+  for (const [, task] of CALIBRATION) {
+    const sug = recommend(task)!
+    if (sug.model === 'opus' || sug.model === 'fable') expect(`${sug.model}/${sug.effort}`).toBe(`${sug.model}/medium`)
+  }
+  const base = recommend(REFACTOR)!
+  for (const raw of ['{"model":"opus","effort":"xhigh"}', '{"model":"fable","effort":"max"}', '{"model":"opus","effort":"low"}']) {
+    const s = parseAi(raw, base)!
+    expect(['low', 'medium']).toContain(s.effort)
+  }
+  // Haiku e Sonnet podem subir normalmente
+  expect(parseAi('{"model":"sonnet","effort":"high"}', base)!.effort).toBe('high')
+
+  // escolha manual acima de medium continua valendo
+  engine(on)
+  mock.clock(on)
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await pickCard(ui as never, 'opus')
+  await ui.press({ key: 'e-max' })
+  expect((await ui.find({ key: 'e-max' }))?.props.variant).toBe('primary')
+  await ui.unmount()
 })

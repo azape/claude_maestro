@@ -31,6 +31,16 @@ const PLAN_ONLY = /\b(planej|s[oó] (analis|plane)|apenas (analis|plane)|sem alt
 const BASE = 32
 const SPREAD = 16
 
+// Nas sugestões automáticas, Opus e Fable não passam de medium: nesses modelos o
+// esforço médio já rende o melhor resultado. Acima disso, só por escolha manual.
+const AUTO_EFFORT_CAP: Partial<Record<ModelId, Effort>> = { opus: 'medium', fable: 'medium' }
+const ORDER: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
+export function capAuto(model: ModelId, effort: Effort): Effort {
+  const cap = AUTO_EFFORT_CAP[model]
+  return cap && ORDER.indexOf(effort) > ORDER.indexOf(cap) ? cap : effort
+}
+
 function bandFor(score: number): { model: ModelId; effort: Effort } {
   if (score < 14) return { model: 'haiku', effort: 'low' }
   if (score < 26) return { model: 'haiku', effort: 'medium' }
@@ -93,7 +103,7 @@ export function recommend(text: string): Suggestion | null {
 
   return {
     model: band.model,
-    effort: fitEffort(band.model, band.effort),
+    effort: capAuto(band.model, fitEffort(band.model, band.effort)),
     score,
     reasons,
     fits,
@@ -123,7 +133,7 @@ const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 export const AI_PROMPT = (task: string) => `Você escolhe o modelo Claude e o nível de esforço para uma tarefa de programação no Claude Code.
 Modelos: haiku (mecânico: renomear, formatar, explicar, buscar), sonnet (dia a dia: features, bugs comuns, testes, revisão), opus (complexo: arquitetura, refatoração grande, bugs difíceis, segurança), fable (fronteira: escopo enorme, problemas que resistiram).
-Esforços: low, medium, high, xhigh, max. Escolha o menor que resolve bem.
+Esforços: low, medium, high, xhigh, max. Escolha o menor que resolve bem. Para opus e fable, use no máximo medium: nesses modelos o esforço médio já rende o melhor resultado.
 Considere se a tarefa mexe em código, usa ferramentas externas (Jira, Slack, e-mail) em vários passos, ou é só leitura e resumo.
 Responda SOMENTE com JSON: {"model":"...","effort":"...","reason":"uma frase curta em português"}
 
@@ -139,8 +149,8 @@ export function parseAi(text: string, base: Suggestion): Suggestion | null {
     const id = IDS.find(x => name === x || name.includes(x))
     const ef = EFFORTS.find(x => x === String(j.effort ?? '').toLowerCase())
     if (!id || !ef) return null
-    const effort = fitEffort(id, ef)
-    const score = scoreFor(id, effort)
+    const effort = capAuto(id, fitEffort(id, ef))
+    const score = scoreFor(id, fitEffort(id, ef))
     return {
       ...base,
       model: id,
