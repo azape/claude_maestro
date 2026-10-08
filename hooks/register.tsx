@@ -10,7 +10,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.6.7'
+const VERSION = '0.6.8'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -1141,8 +1141,9 @@ export const register: Register = on => {
     // as margens. Elas entram por prioridade: entre cartões e esforço, entre esforço e
     // "Rodar em", acima do bloco seguinte e, por fim, entre o cabeçalho e os cartões.
     const tiles = full && Boolean(Client)
-    const heldBoxed = !isDesktop
-    const heldRows = held ? (heldBoxed ? 4 : 2) : 0
+    // O envio em espera tem contorno (duas linhas); no desktop o conteúdo cabe numa linha.
+    const heldOneRow = isDesktop
+    const heldRows = held ? (heldOneRow ? 3 : 4) : 0
     const base = 1 + (full ? (tiles ? 2 : 4) : 1) + 1 + 1 + heldRows
     // A barra mostra só a tarefa mais recente e, abaixo, o acesso à lista completa.
     // Durante a espera, só a linha da tarefa: a espera dura segundos.
@@ -1166,6 +1167,13 @@ export const register: Register = on => {
         : held.secondsLeft !== null
           ? `envia em ${held.secondsLeft}s`
           : 'aguardando você'
+    const heldDest = `→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (Ultracode vira xhigh)' : ''}`
+    // Na linha única, o destino só aparece no modo Automático (nos outros, o botão já diz).
+    const heldInfo = mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${heldDest}` : heldState
+    const HELD_BAR = 8
+    const barFilled = Math.round((left / COUNTDOWN) * HELD_BAR)
+    // Letras do título: o que sobra da linha, com texto proporcional (cerca de 1,25 por célula); os botões ocupam 23 ou 27.
+    const heldTitleChars = Math.max(12, Math.floor((cols - 2 - 4 - 4 - HELD_BAR - 8 - heldInfo.length / 1.25 - (held && (held.thinking || held.secondsLeft !== null) ? 27 : 23)) * 1.25))
 
     return (
       <Box flexDirection="column" paddingX={1}>
@@ -1286,39 +1294,66 @@ export const register: Register = on => {
           )}
         </Box>
 
-        {/* envio em espera: no desktop, bloco com fundo na cor do modelo; no terminal, contorno */}
+        {/* envio em espera: contorno arredondado na cor do modelo e fundo leve no desktop */}
         {held && (
           <Box
             flexDirection="column"
             marginTop={gapBelow}
             paddingX={1}
-            borderStyle={heldBoxed ? 'round' : undefined}
-            borderColor={heldBoxed ? sel.color : undefined}
-            backgroundColor={heldBoxed ? undefined : `${sel.color}26`}
+            borderStyle="round"
+            borderColor={sel.color}
+            backgroundColor={isDesktop ? `${sel.color}1a` : undefined}
           >
-            <Box flexDirection="row" gap={1}>
-              <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
-              <Text bold>{fit(held.text, cols - 10)}</Text>
-            </Box>
-            <Box flexDirection="row" gap={2} alignItems="center">
-              {pill(choice.model, effort, 'pill-h', ultra && route !== 'agent')}
-              <Text dimColor>{`→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (Ultracode vira xhigh)' : ''}`}</Text>
-              <Box flexDirection="row">
-                <Text color={sel.color}>{'━'.repeat(left)}</Text>
-                <Text dimColor>{'━'.repeat(COUNTDOWN - left)}</Text>
+            {heldOneRow ? (
+              // Desktop: uma linha só (o modelo e o esforço já estão marcados acima).
+              <Box flexDirection="row" gap={2} alignItems="center">
+                <Box flexDirection="row" gap={1}>
+                  <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
+                  <Text bold>{clip(held.text, heldTitleChars)}</Text>
+                </Box>
+                <Box flexDirection="row">
+                  <Text color={sel.color}>{'━'.repeat(barFilled)}</Text>
+                  <Text dimColor>{'━'.repeat(HELD_BAR - barFilled)}</Text>
+                </Box>
+                <Text dimColor>{heldInfo}</Text>
+                <Box flexGrow={1} />
+                <Box flexDirection="row" gap={1}>
+                  <Button
+                    key="send-now"
+                    label={held.thinking || held.secondsLeft !== null ? 'Enviar agora' : 'Enviar'}
+                    variant="primary"
+                    onPress={() => fireHeld($, held.id)}
+                  />
+                  <Button key="cancel" label="Cancelar" dimColor onPress={() => cancelHeld($)} />
+                </Box>
               </Box>
-              <Text dimColor>{heldState}</Text>
-              <Box flexGrow={1} />
-              <Box flexDirection="row" gap={1}>
-                <Button
-                  key="send-now"
-                  label={held.thinking || held.secondsLeft !== null ? 'Enviar agora' : 'Enviar'}
-                  variant="primary"
-                  onPress={() => fireHeld($, held.id)}
-                />
-                <Button key="cancel" label="Cancelar" dimColor onPress={() => cancelHeld($)} />
+            ) : (
+              <Box flexDirection="column">
+                <Box flexDirection="row" gap={1}>
+                  <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
+                  <Text bold>{fit(held.text, cols - 10)}</Text>
+                </Box>
+                <Box flexDirection="row" gap={2} alignItems="center">
+                  {pill(choice.model, effort, 'pill-h', ultra && route !== 'agent')}
+                  <Text dimColor>{heldDest}</Text>
+                  <Box flexDirection="row">
+                    <Text color={sel.color}>{'━'.repeat(left)}</Text>
+                    <Text dimColor>{'━'.repeat(COUNTDOWN - left)}</Text>
+                  </Box>
+                  <Text dimColor>{heldState}</Text>
+                  <Box flexGrow={1} />
+                  <Box flexDirection="row" gap={1}>
+                    <Button
+                      key="send-now"
+                      label={held.thinking || held.secondsLeft !== null ? 'Enviar agora' : 'Enviar'}
+                      variant="primary"
+                      onPress={() => fireHeld($, held.id)}
+                    />
+                    <Button key="cancel" label="Cancelar" dimColor onPress={() => cancelHeld($)} />
+                  </Box>
+                </Box>
               </Box>
-            </Box>
+            )}
           </Box>
         )}
 
