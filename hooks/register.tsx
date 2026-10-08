@@ -9,7 +9,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.4.0'
+const VERSION = '0.4.1'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -692,7 +692,6 @@ export const register: Register = on => {
     const running = tasks.filter(isLive).length
     const doneCount = tasks.filter(t => t.status === 'done').length
     const route = resolveRoute(mode, mainBusy)
-    const dest = route === 'agent' ? 'agente paralelo' : 'nesta conversa'
     const destNote = mode === 'auto' && mainBusy && cols >= 105 ? ' (conversa ocupada)' : ''
     const elapsed = (t: Task) => fmtDur((t.endedAt ?? now) - t.startedAt)
     const EF: Record<Effort, string> = { low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh', max: 'max' }
@@ -722,7 +721,7 @@ export const register: Register = on => {
 
     // ── Recolhido: uma linha ────────────────────────────────────────────
     if (collapsed) {
-      const info = `${mode === 'auto' ? 'auto' : mode === 'here' ? 'nesta conversa' : 'paralelo'}${running ? ` · ${running} em andamento` : ''}${held ? ' · aguardando envio' : ''}`
+      const info = `${mode === 'auto' ? 'automático' : mode === 'here' ? 'esta conversa' : 'agente paralelo'}${running ? ` · ${running} em andamento` : ''}${held ? ' · aguardando envio' : ''}`
       return (
         <Box flexDirection="row" gap={1} alignItems="center">
           <Text color="claude" bold>◆ Maestro</Text>
@@ -799,35 +798,43 @@ export const register: Register = on => {
     const full = rowsMax >= 11 && cols >= 72
     const wide = cols >= 112
 
+    // Onde a tarefa roda: rótulo claro e uma frase dizendo o que acontece.
+    const MODE_LABEL: Record<Mode, string> = { auto: 'Automático', here: 'Esta conversa', agent: 'Agente paralelo' }
+    const MODE_HINT: Record<Mode, string> = {
+      auto: 'Livre: aqui. Ocupada: em paralelo.',
+      here: 'Sempre aqui; só este turno muda.',
+      agent: 'Em segundo plano; conversa livre.',
+    }
+
     // Texto de estado no cabeçalho.
     let status: string
-    if (held?.thinking) status = 'Consultando o Haiku…'
+    if (held?.thinking) status = 'Consultando o Haiku para escolher o modelo…'
     else if (suggestion) {
-      status = `${suggestion.source === 'haiku' ? 'Haiku sugere' : 'Sugestão'}: ${suggestion.reasons[0] ?? ''}`
+      status = `${suggestion.source === 'haiku' ? 'Haiku sugere' : 'Sugestão'}: ${suggestion.reasons.join(' · ')}`
       if (suggestion.score >= 82 && !ultra && route === 'main') status += ' · vale ligar Ultracode'
-    } else if (mainBusy && mode === 'auto') status = 'Conversa ocupada · a próxima tarefa vai em paralelo'
-    else if (mode === 'agent') status = 'Cada tarefa enviada vira um agente em paralelo'
-    else status = 'Envie a tarefa: eu sugiro o modelo antes de rodar'
-    const statusCells = cols - 2 - 10 - 32 - 12 - (wide ? 15 : 0) - 6
+    } else if (mainBusy && mode === 'auto') status = 'Conversa ocupada: a próxima tarefa vai para um agente paralelo'
+    else status = 'Envie a tarefa no campo abaixo: eu sugiro modelo e esforço antes de rodar'
+    const statusCells = cols - 2 - 12 - 14 - (wide ? 16 : 0) - 4
 
-    const modeButton = (id: Mode, label: string): RenderElement => (
+    const modeButton = (id: Mode): RenderElement => (
       <Button
         key={`mode-${id}`}
-        label={label}
+        label={MODE_LABEL[id]}
         variant={mode === id ? 'primary' : undefined}
         dimColor={mode !== id}
         onPress={() => setMode($, id)}
       />
     )
 
-    // Cartões dos modelos: nativos e clicáveis (o nome é o botão).
-    const cardCells = Math.floor((cols - 2 - 3) / 4)
+    // Cartões dos modelos: nativos e clicáveis (o nome é o botão). Duas linhas de conteúdo.
+    const cardGap = 2
+    const cardCells = Math.floor((cols - 2 - cardGap * 3) / 4)
     const inner = Math.max(8, cardCells - 4)
     const card = (m: (typeof MODELS)[number]): RenderElement => {
       const isSel = choice.model === m.id
       const isSug = suggestion?.model === m.id
       const fitv = suggestion?.fits[m.id]
-      const barN = Math.max(3, inner - 8)
+      const barN = Math.max(3, inner - 11)
       const filled = fitv === undefined ? 0 : Math.round((fitv / 100) * barN)
       return (
         <Box
@@ -840,7 +847,7 @@ export const register: Register = on => {
           backgroundColor={isSel && isDesktop ? `${m.color}1f` : undefined}
           paddingX={1}
         >
-          <Box flexDirection="row" alignItems="center">
+          <Box flexDirection="row" alignItems="center" gap={1}>
             <Button
               key={`m-${m.id}`}
               label={m.name}
@@ -851,30 +858,36 @@ export const register: Register = on => {
             <Box flexGrow={1} />
             <Text dimColor>{'$'.repeat(m.cost)}</Text>
           </Box>
-          <Text color={isSel ? m.color : undefined} dimColor={!isSel}>
-            {fit(m.tagline, inner)}
-          </Text>
           {fitv !== undefined ? (
-            <Box flexDirection="row">
-              <Text color={m.color}>{'━'.repeat(filled)}</Text>
-              <Text dimColor>{'━'.repeat(barN - filled)}</Text>
+            <Box flexDirection="row" gap={1}>
+              <Box flexDirection="row">
+                <Text color={m.color}>{'━'.repeat(filled)}</Text>
+                <Text dimColor>{'━'.repeat(barN - filled)}</Text>
+              </Box>
               <Text color={isSug ? m.color : undefined} dimColor={!isSug} bold={isSug}>
-                {` ${fitv}%${isSug ? ' ★' : ''}`}
+                {`${fitv}%${isSug ? ' ★' : ''}`}
               </Text>
             </Box>
           ) : (
-            <Text dimColor>{fit(m.bestFor.split(',')[0] ?? '', inner)}</Text>
+            <Text color={isSel ? m.color : undefined} dimColor={!isSel}>
+              {fit(m.tagline, inner)}
+            </Text>
           )}
         </Box>
       )
     }
 
-    const base = full ? 7 : 3
-    const heldRows = held ? 4 : 0
-    const room = rowsMax - base - heldRows - 1
+    // Espaço vertical entre os blocos, quando a barra tem altura para isso.
+    const heldRows = held ? (isDesktop ? 2 : 4) : 0
+    const base = 1 + (full ? 4 : 1) + 1 + 1 + heldRows
+    const taskWant = tasks.length ? 1 + Math.min(2, tasks.length) : 0
+    const spacious = rowsMax >= base + 3 + taskWant
+    const gapRows = spacious ? 3 : 0
+    const room = rowsMax - base - gapRows - 1
     const ordered = [...tasks].sort((a, b) => Number(isLive(b)) - Number(isLive(a)))
     const shown = tasks.length === 0 ? 0 : Math.max(1, Math.min(5, room, tasks.length))
     const visibleTasks = ordered.slice(0, shown)
+    const sep = spacious ? 1 : 0
 
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
     const heldState = !held
@@ -885,63 +898,65 @@ export const register: Register = on => {
           ? `envia em ${held.secondsLeft}s`
           : 'aguardando você'
 
-    const taskRest = cols - 2 - 2 - 9 - 7 - 8 - 5
+    const taskRest = cols - 2 - 2 - 9 - 7 - 8 - 8
     const titleCells = Math.min(44, Math.floor(taskRest * 0.5))
     const detailCells = Math.max(8, taskRest - titleCells - 2)
 
     return (
       <Box flexDirection="column" paddingX={1}>
-        {/* cabeçalho: marca, estado e destino */}
-        <Box flexDirection="row" gap={1} alignItems="center">
+        {/* cabeçalho: marca e estado */}
+        <Box flexDirection="row" gap={2} alignItems="center">
           <Text color="claude" bold>◆ Maestro</Text>
           <Text dimColor>{fit(status, statusCells)}</Text>
           <Box flexGrow={1} />
-          {modeButton('auto', 'Auto')}
-          {modeButton('here', 'Aqui')}
-          {modeButton('agent', 'Paralelo')}
           {wide && (
-            <Button key="confirm" label={confirm ? 'Confirmar ✓' : 'Confirmar'} dimColor={!confirm} onPress={() => setConfirm($, !confirm)} />
+            <Button key="confirm" label={confirm ? 'Confirmar envio ✓' : 'Confirmar envio'} dimColor={!confirm} onPress={() => setConfirm($, !confirm)} />
           )}
           <Button key="collapse" label="Recolher" role="dismiss" dimColor onPress={() => update($, collapsedA, () => true)} />
         </Box>
 
         {/* modelos */}
         {full ? (
-          <Box flexDirection="row" gap={1}>
+          <Box flexDirection="row" gap={cardGap} marginTop={sep}>
             {MODELS.map(card)}
           </Box>
         ) : (
-          <Box flexDirection="row" gap={1} alignItems="center">
+          <Box flexDirection="row" gap={2} alignItems="center" marginTop={sep}>
             <Text dimColor>Modelo</Text>
-            {MODELS.map(m => (
-              <Box key={`mm-${m.id}`} flexDirection="row" alignItems="center">
-                <Text color={m.color}>● </Text>
-                <Button
-                  key={`m-${m.id}`}
-                  label={`${m.name}${suggestion?.model === m.id ? ' ★' : ''}`}
-                  variant={choice.model === m.id ? 'primary' : undefined}
-                  dimColor={choice.model !== m.id}
-                  onPress={() => pickModel(m.id)}
-                />
-              </Box>
-            ))}
+            <Box flexDirection="row" gap={1} alignItems="center">
+              {MODELS.map(m => (
+                <Box key={`mm-${m.id}`} flexDirection="row" alignItems="center">
+                  <Text color={m.color}>● </Text>
+                  <Button
+                    key={`m-${m.id}`}
+                    label={`${m.name}${suggestion?.model === m.id ? ' ★' : ''}`}
+                    variant={choice.model === m.id ? 'primary' : undefined}
+                    dimColor={choice.model !== m.id}
+                    onPress={() => pickModel(m.id)}
+                  />
+                </Box>
+              ))}
+            </Box>
           </Box>
         )}
 
-        {/* esforço, Ultracode e atalhos */}
-        <Box flexDirection="row" gap={1} alignItems="center">
-          <Text dimColor>Esforço</Text>
+        {/* esforço e Ultracode */}
+        <Box flexDirection="row" gap={2} alignItems="center" marginTop={sep}>
+          <Box width={9}>
+            <Text dimColor>Esforço</Text>
+          </Box>
           {Svg && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}`} />}
-          {sel.efforts.map(ef => (
-            <Button
-              key={`e-${ef}`}
-              label={ef}
-              variant={effort === ef ? 'primary' : undefined}
-              dimColor={effort !== ef}
-              onPress={() => pickEffort(ef)}
-            />
-          ))}
-          <Text dimColor>│</Text>
+          <Box flexDirection="row" gap={1} alignItems="center">
+            {sel.efforts.map(ef => (
+              <Button
+                key={`e-${ef}`}
+                label={ef}
+                variant={effort === ef ? 'primary' : undefined}
+                dimColor={effort !== ef}
+                onPress={() => pickEffort(ef)}
+              />
+            ))}
+          </Box>
           <Button
             key="ultra"
             label={ultra ? 'Ultracode ✓' : 'Ultracode'}
@@ -949,6 +964,24 @@ export const register: Register = on => {
             dimColor={!ultra}
             onPress={() => toggleUltracode($)}
           />
+          <Box flexGrow={1} />
+          {choice.isOverride && suggestion && <Button key="reset" label="↺ Sugestão" dimColor onPress={resetChoice} />}
+          {draft.trim() && !held && (
+            <Button key="ai" label={aiBusy ? 'Consultando…' : 'Haiku opina'} dimColor onPress={() => (aiBusy ? undefined : askHaiku($))} />
+          )}
+        </Box>
+
+        {/* onde rodar, com a explicação do modo escolhido */}
+        <Box flexDirection="row" gap={2} alignItems="center">
+          <Box width={9}>
+            <Text dimColor>Rodar em</Text>
+          </Box>
+          <Box flexDirection="row" gap={1} alignItems="center">
+            {modeButton('auto')}
+            {modeButton('here')}
+            {modeButton('agent')}
+          </Box>
+          <Text dimColor>{fit(MODE_HINT[mode], cols - 2 - 9 - 48 - (route === 'agent' ? 12 : 0) - 6)}</Text>
           <Box flexGrow={1} />
           {route === 'agent' && (
             <Button
@@ -959,42 +992,47 @@ export const register: Register = on => {
               onPress={() => update($, choiceA, c => ({ ...c, isolated: !c.isolated }))}
             />
           )}
-          {choice.isOverride && suggestion && <Button key="reset" label="↺ Sugestão" dimColor onPress={resetChoice} />}
-          {draft.trim() && !held && (
-            <Button key="ai" label={aiBusy ? 'Consultando…' : 'Haiku opina'} dimColor onPress={() => (aiBusy ? undefined : askHaiku($))} />
-          )}
         </Box>
 
-        {/* envio em espera */}
+        {/* envio em espera: fundo na cor do modelo no desktop, borda no terminal */}
         {held && (
-          <Box flexDirection="column" borderStyle="round" borderColor={sel.color} paddingX={1}>
+          <Box
+            flexDirection="column"
+            marginTop={sep}
+            paddingX={1}
+            {...(isDesktop
+              ? { backgroundColor: `${sel.color}24` }
+              : { borderStyle: 'round', borderColor: sel.color })}
+          >
             <Box flexDirection="row" gap={1}>
               <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
               <Text bold>{fit(held.text, cols - 10)}</Text>
             </Box>
-            <Box flexDirection="row" gap={1} alignItems="center">
+            <Box flexDirection="row" gap={2} alignItems="center">
               {pill(choice.model, effort, 'pill-h')}
-              <Text dimColor>{`→ ${dest}${destNote}`}</Text>
+              <Text dimColor>{`→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}`}</Text>
               <Box flexDirection="row">
                 <Text color={sel.color}>{'━'.repeat(left)}</Text>
                 <Text dimColor>{'━'.repeat(COUNTDOWN - left)}</Text>
               </Box>
               <Text dimColor>{heldState}</Text>
               <Box flexGrow={1} />
-              <Button
-                key="send-now"
-                label={held.thinking || held.secondsLeft !== null ? 'Enviar agora' : 'Enviar'}
-                variant="primary"
-                onPress={() => fireHeld($, held.id)}
-              />
-              <Button key="cancel" label="Cancelar" dimColor onPress={() => cancelHeld($)} />
+              <Box flexDirection="row" gap={1}>
+                <Button
+                  key="send-now"
+                  label={held.thinking || held.secondsLeft !== null ? 'Enviar agora' : 'Enviar'}
+                  variant="primary"
+                  onPress={() => fireHeld($, held.id)}
+                />
+                <Button key="cancel" label="Cancelar" dimColor onPress={() => cancelHeld($)} />
+              </Box>
             </Box>
           </Box>
         )}
 
         {/* tarefas: conversa principal e agentes paralelos, uma linha cada */}
         {visibleTasks.length > 0 && (
-          <Box flexDirection="column">
+          <Box flexDirection="column" marginTop={sep}>
             <Text dimColor>{fit(`Tarefas · ${running} em andamento · ${doneCount} concluídas`, cols - 2)}</Text>
             {visibleTasks.map(t => {
               const last = t.actions[t.actions.length - 1]

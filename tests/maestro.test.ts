@@ -55,6 +55,10 @@ test('a barra aparece sozinha, sem /maestro, e cabe em pouco espaço', async ($,
     for (const rows of [30, 12, 6]) {
       const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND(rows) })
       expect((await ui.find({ key: 'mode-auto' }))?.props.variant).toBe('primary')
+      expect((await ui.find({ key: 'mode-auto' }))?.props.label).toBe('Automático')
+      expect((await ui.find({ key: 'mode-here' }))?.props.label).toBe('Esta conversa')
+      expect((await ui.find({ key: 'mode-agent' }))?.props.label).toBe('Agente paralelo')
+      expect(await ui.find({ type: 'Text', text: 'Livre: aqui. Ocupada: em paralelo.' })).toBeDefined()
       expect(await ui.find({ key: 'm-sonnet' })).toBeDefined()
       expect(await ui.find({ key: 'collapse' })).toBeDefined()
       await ui.unmount()

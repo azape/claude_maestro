@@ -20,11 +20,13 @@ Cada modelo aparece como um cartão com cor, custo, para que serve e a aderênci
 
 **Ultracode** não é um nível de esforço: é uma chave da sessão que faz o Claude orquestrar fluxos de trabalho em tarefas grandes, em qualquer nível. O botão roda `/effort ultracode` (ou `off`) na sessão. Vale para a conversa principal, não para agentes em paralelo, que não usam fluxos de trabalho. Se você alternar pelo seletor do app, o botão do Maestro não fica sabendo.
 
-### Destino da tarefa
+### Rodar em
 
-- **Auto** (padrão): se a conversa está livre, a tarefa roda nela; se está ocupada, vira um agente em paralelo, sem interromper a tarefa atual.
-- **Aqui**: sempre na conversa principal, com o modelo e o esforço escolhidos só para aquele turno.
-- **Paralelo**: sempre um agente em segundo plano. "Worktree isolada" evita conflito quando vários agentes mexem no mesmo repositório.
+A linha "Rodar em" define onde a tarefa roda, com uma frase explicando o modo escolhido:
+
+- **Automático** (padrão): se a conversa está livre, a tarefa roda nela; se está ocupada, vira um agente em paralelo, sem interromper a tarefa atual.
+- **Esta conversa**: sempre na conversa principal, com o modelo e o esforço escolhidos só para aquele turno.
+- **Agente paralelo**: sempre um agente em segundo plano, e a conversa fica livre. "Worktree" evita conflito quando vários agentes mexem no mesmo repositório.
 
 ### Lista de tarefas
 
@@ -32,7 +34,7 @@ A conversa principal e os agentes paralelos aparecem juntos, uma linha cada, com
 
 ### Outros controles
 
-- **Confirmar** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio.
+- **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio.
 - **Recolher** ou `/maestro`: esconde e mostra a barra.
 - `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável).
 - `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.
