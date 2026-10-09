@@ -28,7 +28,8 @@ export type Choice = {
 
 export type Action = { id: string; text: string; state: 'run' | 'ok' | 'err' }
 
-export type TaskStatus = 'starting' | 'running' | 'done' | 'error' | 'stopped'
+// waiting: o agente parou para perguntar algo e espera a sua resposta.
+export type TaskStatus = 'starting' | 'running' | 'waiting' | 'done' | 'error' | 'stopped'
 
 export type Task = {
   id: string
@@ -66,6 +67,8 @@ export type Task = {
   // último (ferramenta nova, ferramenta terminada ou texto novo), lidos da conversa dele.
   output?: string
   lastActivityAt?: number
+  // A pergunta do agente, quando ele parou esperando a sua resposta.
+  question?: string
 }
 
 // Uma tarefa encerrada, guardada para o relatório de custo e acerto.

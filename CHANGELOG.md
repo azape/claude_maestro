@@ -2,6 +2,15 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.2
+
+- **Perguntas dos agentes paralelos:** um agente em segundo plano não tem quem responda o diálogo de perguntas, então ele passou a terminar o turno com um parágrafo "Pergunta para você: ..." (o Maestro pede isso na instrução dos agentes e tira deles a ferramenta de diálogo). A barra reconhece a pergunta (também quando o último parágrafo termina em interrogação) e deixa a tarefa como **aguardando você**, em vez de concluída:
+  - aviso "Agente precisa de você" com a pergunta, por 15 segundos;
+  - a tarefa sobe para o topo da barra com "?" em amarelo, a pergunta no lugar do passo atual e o botão **Responder**;
+  - nos detalhes, a pergunta aparece inteira (até 3 linhas) e o campo vira "Responder ao agente", já com o cursor nele; ao enviar, o agente continua de onde parou;
+  - o rodapé e a contagem mostram quantos agentes aguardam você.
+- A tarefa que aguarda resposta só entra no relatório e ganha resumo quando de fato termina.
+
 ## 0.7.1
 
 - **Correção:** os agentes paralelos apareciam com "0 ferramentas" e sem nada acontecendo, mesmo trabalhando. As ferramentas de um agente que o próprio Maestro lança não passam pelos hooks do Maestro. Agora a barra lê a conversa de cada agente a cada 3 segundos: ferramentas com estado (concluída, com erro ou em andamento), o último texto que ele escreveu e a contagem real de ferramentas.

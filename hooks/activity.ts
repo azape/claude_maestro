@@ -40,11 +40,25 @@ export function mergeYours(tools: Action[], current: Action[]): Action[] {
   return merged
 }
 
+// A pergunta que o agente deixou para você no fim do turno: a linha que começa com
+// "Pergunta para você:" (o Maestro pede esse formato), ou o último parágrafo, quando
+// termina em interrogação. Sem pergunta, undefined.
+export function questionIn(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  const marked = text.match(/(?:^|\n)\s*\**\s*(?:pergunta(?:s)? para voc[eê]|question(?:s)? for you)\s*\**\s*:\s*([\s\S]+)$/i)
+  if (marked) return marked[1]!.replace(/\s+/g, ' ').trim().slice(0, 400) || undefined
+  const paras = text.trim().split(/\n\s*\n/)
+  const last = paras[paras.length - 1]?.trim() ?? ''
+  return /\?\s*\**$/.test(last) ? last.replace(/\s+/g, ' ').slice(0, 400) : undefined
+}
+
 export const STALE_MS = 2 * 60 * 1000
 
 // Estado de um agente em andamento: o que roda agora, ou há quanto tempo nada muda.
 export function pulseFor(t: Task, now: number, color: string): { text: string; color?: string } | null {
-  if (t.kind !== 'agent' || (t.status !== 'running' && t.status !== 'starting')) return null
+  if (t.kind !== 'agent') return null
+  if (t.status === 'waiting') return { text: `Aguardando sua resposta: ${t.question ?? 'o agente fez uma pergunta'}`, color: 'warning' }
+  if (t.status !== 'running' && t.status !== 'starting') return null
   const idle = Math.max(0, now - (t.lastActivityAt ?? t.startedAt))
   const running = [...t.actions].reverse().find(a => a.state === 'run' && !a.id.startsWith('you-'))
   if (running) {

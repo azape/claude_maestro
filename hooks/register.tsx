@@ -6,12 +6,12 @@ import { effortMeter, modelPill, modelPillDuo } from './art'
 import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmtUsd, model } from './models'
 import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
-import { mergeYours, pulseFor, readActivity, wrapLines } from './activity'
+import { mergeYours, pulseFor, questionIn, readActivity, wrapLines } from './activity'
 import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.7.1'
+const VERSION = '0.7.2'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -39,6 +39,7 @@ const AGENT_PROMPT = `You are a software engineering agent dispatched from the M
 Work autonomously with the tools you have: read before you edit, keep changes minimal and consistent with the codebase conventions (follow CLAUDE.md / AGENTS.md when present), and verify your work by running the project's tests, linters or build when they exist.
 Do not commit, push or open pull requests unless the task asks for it. Never run destructive commands (rm -rf, git reset --hard, dropping data) unless the task explicitly asks.
 If the task is ambiguous, take the most reasonable reading and state the assumption in your report.
+If you truly cannot continue without a decision only the user can make (an irreversible choice, missing credentials, two valid directions with very different costs), do not guess and do not use AskUserQuestion: the user is not watching your run. Finish your turn with a last paragraph that starts with "Pergunta para você:" followed by the question(s), with the options you see, and stop. The panel shows it to the user and you will be resumed with the answer.
 Finish with a short report in the same language the task was written in: what you changed (files), how you verified it, and what is left open or risky.`
 
 // O ajudante do Apoio Haiku: lê, busca, consulta e resume para o modelo principal.
@@ -114,6 +115,8 @@ async function refreshStatus($: $) {
   if (main) parts.push(`Respondendo com ${label(main.model, main.effort, main.ultra)}`)
   else if (last) parts.push(`Última resposta com ${label(last.model, last.effort, last.ultra)}`)
   if (agents > 0) parts.push(`${agents} ${agents > 1 ? 'agentes' : 'agente'} em paralelo`)
+  const waiting = tasks.filter(t => t.status === 'waiting').length
+  if (waiting > 0) parts.push(`${waiting} ${waiting > 1 ? 'agentes aguardando' : 'agente aguardando'} você`)
   $.ui.status(parts.length ? parts.join('  ·  ') : undefined)
 }
 
@@ -340,6 +343,7 @@ async function sendToTask($: $, task: Task, message: string) {
     ...t,
     status: 'running',
     endedAt: undefined,
+    question: undefined,
     lastActivityAt: Date.now(),
     // A posição (quantas ferramentas já tinham rodado) mantém a mensagem no lugar certo
     // quando a atividade é relida da conversa do agente.
@@ -700,6 +704,8 @@ export const register: Register = on => {
                 model: m.id,
                 effort,
                 background: true,
+                // Em segundo plano ninguém vê o diálogo: a pergunta vai no texto final.
+                disallowedTools: ['AskUserQuestion'],
                 ...(isolated ? { isolation: 'worktree' as const } : {}),
               })
               .catch(() => undefined),
@@ -777,9 +783,20 @@ export const register: Register = on => {
               doneSeen.delete(t.id)
               const cur = (await read($, tasksA)).find(x => x.id === t.id)
               if (cur && cur.status === 'running') {
-                await patchTask($, t.id, x => ({ ...x, status: 'done', answer: x.answer || x.output, endedAt: x.endedAt ?? Date.now() }))
-                const summary = await finishTask($, t.id).catch(() => undefined)
-                $.ui.toast(`Agente concluiu (${model(t.model).name}): ${clip(summary ?? t.title, 90)}`)
+                const question = questionIn(cur.output)
+                await patchTask($, t.id, x => ({
+                  ...x,
+                  status: question ? 'waiting' : 'done',
+                  question,
+                  answer: x.answer || x.output,
+                  endedAt: x.endedAt ?? Date.now(),
+                }))
+                if (question) {
+                  $.ui.toast(`Agente precisa de você (${model(t.model).name}): ${clip(question, 110)}`, { timeoutMs: 15000 })
+                } else {
+                  const summary = await finishTask($, t.id).catch(() => undefined)
+                  $.ui.toast(`Agente concluiu (${model(t.model).name}): ${clip(summary ?? t.title, 90)}`)
+                }
               }
             }
           } else {
@@ -1072,11 +1089,14 @@ export const register: Register = on => {
         }))
       } else if (task && task.status !== 'stopped') {
         doneSeen.delete(task.id)
-        const status: Task['status'] = e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'error'
+        // Terminou com uma pergunta para você: fica aguardando, não concluída.
+        const question = e.reason === 'answer' ? questionIn(e.answer) : undefined
+        const status: Task['status'] = question ? 'waiting' : e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'error'
         await syncAgent($, task).catch(() => undefined)
         await patchTask($, task.id, t => ({
           ...t,
           status,
+          question,
           answer: e.answer || t.answer,
           error: e.reason === 'refusal' ? 'O modelo recusou a tarefa' : e.reason === 'error' ? 'Erro de API' : undefined,
           endedAt: Date.now(),
@@ -1086,8 +1106,12 @@ export const register: Register = on => {
           helperLive: 0,
           actualModel: e.usage?.model ?? t.actualModel,
         }))
-        const what = status === 'done' ? 'Agente concluiu' : status === 'stopped' ? 'Agente parado' : 'Agente com erro'
         await refreshStatus($)
+        if (question) {
+          $.ui.toast(`Agente precisa de você (${model(task.model).name}): ${clip(question, 110)}`, { timeoutMs: 15000 })
+          return next(e)
+        }
+        const what = status === 'done' ? 'Agente concluiu' : status === 'stopped' ? 'Agente parado' : 'Agente com erro'
         // O aviso espera o resumo da Haiku por alguns segundos; sem ele, vai o título.
         void (async () => {
           const summary = await Promise.race([
@@ -1207,19 +1231,22 @@ export const register: Register = on => {
     const dot = (t: Task): RenderElement => (
       <Text
         color={
-          t.status === 'done' ? 'success' : t.status === 'error' ? 'error' : t.status === 'stopped' ? 'warning' : model(t.model).color
+          t.status === 'done' ? 'success' : t.status === 'error' ? 'error' : t.status === 'stopped' || t.status === 'waiting' ? 'warning' : model(t.model).color
         }
       >
-        {t.status === 'done' ? '✓' : t.status === 'error' ? '✕' : t.status === 'stopped' ? '■' : '●'}
+        {t.status === 'done' ? '✓' : t.status === 'error' ? '✕' : t.status === 'stopped' ? '■' : t.status === 'waiting' ? '?' : '●'}
       </Text>
     )
 
     // Mais recente primeiro, com as que estão rodando no topo.
-    const ordered = [...tasks].sort((a, b) => Number(isLive(b)) - Number(isLive(a)) || b.startedAt - a.startedAt)
+    // Quem espera a sua resposta vem primeiro; depois as que estão rodando; depois as mais recentes.
+    const rank = (t: Task) => (t.status === 'waiting' ? 2 : isLive(t) ? 1 : 0)
+    const ordered = [...tasks].sort((a, b) => rank(b) - rank(a) || b.startedAt - a.startedAt)
     const taskRest = cols - 2 - 2 - 9 - 7 - 8 - 8
     const titleCells = Math.min(44, Math.floor(taskRest * 0.5))
     const detailCells = Math.max(8, taskRest - titleCells - 2)
-    const counts = `${running} em andamento · ${doneCount} ${doneCount === 1 ? 'concluída' : 'concluídas'}`
+    const waitingCount = tasks.filter(t => t.status === 'waiting').length
+    const counts = `${waitingCount ? `${waitingCount} ${waitingCount === 1 ? 'aguarda' : 'aguardam'} você · ` : ''}${running} em andamento · ${doneCount} ${doneCount === 1 ? 'concluída' : 'concluídas'}`
 
     // Uma linha de tarefa: estado, modelo, tempo, título (abre os detalhes), passo atual.
     // "fromList" faz o Voltar do detalhe retornar à lista em vez da barra.
@@ -1262,7 +1289,14 @@ export const register: Register = on => {
           </Text>
           <Box flexGrow={1} />
           {cost && <Text dimColor>{cost}</Text>}
-          {isLive(t) ? (
+          {t.status === 'waiting' ? (
+            <Button
+              key={`a-${t.id}`}
+              label="Responder"
+              variant="primary"
+              onPress={() => update($, viewA, () => (fromList ? `${LIST_VIEW}/${t.id}` : t.id))}
+            />
+          ) : isLive(t) ? (
             t.kind === 'agent' ? (
               <Button key={`s-${t.id}`} label="Parar" dimColor onPress={() => stopTask($, t)} />
             ) : null
@@ -1329,9 +1363,15 @@ export const register: Register = on => {
       const pulse = pulseFor(t, now, m.color)
 
       // Linhas fixas fora da caixa e o espaço que sobra para o conteúdo.
-      const extras = (t.error ? 1 : 0) + (t.answer && !live ? 1 : 0) + (helperLine ? 1 : 0) + (isAgent && t.agentId && Input ? 1 : 0)
-      const gapTop = rowsMax - 1 - 2 - extras >= 5 ? 1 : 0
-      const content = Math.max(2, rowsMax - 1 - gapTop - 2 - extras)
+      const waiting = t.status === 'waiting'
+      const hasInput = Boolean(isAgent && t.agentId && Input)
+      const showResult = Boolean(t.answer && !live && !waiting)
+      const extras = (t.error ? 1 : 0) + (showResult ? 1 : 0) + (helperLine ? 1 : 0) + (hasInput ? 1 : 0)
+      // Espaços acima e abaixo da caixa, cada um só se ainda sobrarem linhas de conteúdo.
+      const avail = rowsMax - 1 - 2 - extras
+      const gapTop = avail >= 5 ? 1 : 0
+      const gapInput = hasInput && avail - gapTop >= 5 ? 1 : 0
+      const content = Math.max(2, avail - gapTop - gapInput)
 
       // Saída do agente: o último texto que ele escreveu, quebrado na largura da caixa.
       const W = Math.max(20, Math.floor((cols - 6) * k))
@@ -1350,7 +1390,9 @@ export const register: Register = on => {
         $.ui.invalidate('ui.render')
       }
 
-      const keep = Math.max(1, content - 1 - (pulse ? 1 : 0))
+      // A pergunta do agente pode ocupar até 3 linhas; o estado normal, uma.
+      const pulseLines = pulse ? (waiting ? wrapLines(pulse.text, W).slice(0, 3) : [fit(pulse.text, cols - 6)]) : []
+      const keep = Math.max(1, content - 1 - pulseLines.length)
       return (
         <Box flexDirection="column" paddingX={1}>
           <Box flexDirection="row" gap={1} alignItems="center">
@@ -1395,11 +1437,12 @@ export const register: Register = on => {
                     {fit(`${a.state === 'run' ? '▸' : a.state === 'ok' ? '✓' : '✕'} ${a.text}`, cols - 6)}
                   </Text>
                 ))}
-                {pulse && (
-                  <Text color={pulse.color} dimColor={!pulse.color}>
-                    {fit(pulse.text, cols - 6)}
-                  </Text>
-                )}
+                {pulse &&
+                  pulseLines.map((line, i) => (
+                    <Text key={`p-${i}`} color={pulse.color} dimColor={!pulse.color} bold={waiting && i === 0}>
+                      {line}
+                    </Text>
+                  ))}
               </Box>
             ) : outWin.length === 0 ? (
               <Text dimColor>{live ? 'O agente ainda não escreveu nada; a saída aparece aqui assim que ele escrever.' : 'Sem texto de saída.'}</Text>
@@ -1412,20 +1455,29 @@ export const register: Register = on => {
             )}
           </Box>
           {t.error && <Text color="error">{fit(t.error, cols - 2)}</Text>}
-          {t.answer && !live && <Text dimColor>{fit(t.summary ? `Resumo: ${t.summary}` : `Resultado: ${t.answer}`, cols - 2)}</Text>}
+          {showResult && <Text dimColor>{fit(t.summary ? `Resumo: ${t.summary}` : `Resultado: ${t.answer}`, cols - 2)}</Text>}
           {helperLine && (
             <Text dimColor color={calls > 0 ? HAIKU.color : undefined}>
               {fit(helperLine, cols - 2)}
             </Text>
           )}
-          {isAgent && t.agentId && Input && (
+          {hasInput && Input && (
             // O campo ocupa a linha toda, deixando só o "enviar" no fim.
-            <Box flexDirection="row" alignItems="center" gap={1}>
-              <Text dimColor>Falar com o agente</Text>
+            <Box flexDirection="row" alignItems="center" gap={1} marginTop={gapInput}>
+              <Text dimColor={!waiting} color={waiting ? 'warning' : undefined}>
+                {waiting ? 'Responder ao agente' : 'Falar com o agente'}
+              </Text>
               <Box flexGrow={1}>
                 <Input
                   key={`msg-${t.id}`}
-                  placeholder={live ? 'corrija o rumo ou peça o status, sem parar o agente' : 'peça um ajuste ou uma continuação'}
+                  {...(waiting ? { autoFocus: true as const } : {})}
+                  placeholder={
+                    waiting
+                      ? 'escreva a resposta; o agente continua de onde parou'
+                      : live
+                        ? 'corrija o rumo ou peça o status, sem parar o agente'
+                        : 'peça um ajuste ou uma continuação'
+                  }
                   submitLabel="enviar"
                   onSubmit={v => sendToTask($, t, v)}
                 />

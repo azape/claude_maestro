@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { CALIBRATION } from '../hooks/calibration'
 import { parseAi, recommend } from '../hooks/recommend'
-import { mergeYours, pulseFor, readActivity, wrapLines } from '../hooks/activity'
+import { mergeYours, pulseFor, questionIn, readActivity, wrapLines } from '../hooks/activity'
 
 const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
@@ -745,4 +745,17 @@ test('detalhe de agente paralelo: abas de atividade e saída, campo de mensagem 
   expect((await ui.find({ key: 'tab-out' }))?.props.variant).toBe('primary')
   expect(await ui.find({ type: 'Text', text: /a saída aparece aqui/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('agente que pergunta: a pergunta é reconhecida e a tarefa fica aguardando você', async () => {
+  expect(questionIn('Levantei o que existe.\n\nPergunta para você: crio a coleção nova ou estendo a de usuários?')).toBe(
+    'crio a coleção nova ou estendo a de usuários?',
+  )
+  expect(questionIn('Terminei.\n\nQuer que eu já abra o PR?')).toBe('Quer que eu já abra o PR?')
+  expect(questionIn('Terminei e os testes passaram.')).toBeUndefined()
+  const t = {
+    id: 'a', kind: 'agent' as const, prompt: 'x', title: 'x', model: 'opus' as const, effort: 'medium' as const,
+    isolated: false, status: 'waiting' as const, startedAt: 0, tools: 0, actions: [], question: 'Qual banco uso?',
+  }
+  expect(pulseFor(t, 1000, '#a879ff')).toEqual({ text: 'Aguardando sua resposta: Qual banco uso?', color: 'warning' })
 })
