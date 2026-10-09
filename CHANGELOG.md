@@ -1,0 +1,68 @@
+# Changelog do Maestro
+
+Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
+
+## 0.7.1
+
+- **Correção:** os agentes paralelos apareciam com "0 ferramentas" e sem nada acontecendo, mesmo trabalhando. As ferramentas de um agente que o próprio Maestro lança não passam pelos hooks do Maestro. Agora a barra lê a conversa de cada agente a cada 3 segundos: ferramentas com estado (concluída, com erro ou em andamento), o último texto que ele escreveu e a contagem real de ferramentas.
+- **Saída do agente:** os detalhes de um agente paralelo têm duas abas, Atividade e Saída. A Saída mostra o último texto do agente, quebrado na largura, com ↑ e ↓ para rolar quando não cabe.
+- **Travado ou trabalhando:** a Atividade termina com uma linha de estado. Mostra a ferramenta em andamento e há quanto tempo; sem nenhuma mudança por 2 minutos, avisa em amarelo que o agente pode estar pensando ou travado. O mesmo aviso aparece na linha da tarefa na barra e na lista.
+- **Conclusão garantida:** se o motor diz que o agente terminou e o aviso de fim não chega em 6 segundos, a barra conclui a tarefa sozinha, com o resumo e o registro no relatório.
+- As suas mensagens ao agente ficam na posição em que foram enviadas, entre as ferramentas.
+- O custo estimado foi para o cabeçalho dos detalhes, ao lado do tempo e dos tokens.
+
+## 0.7.0
+
+**Apoio Haiku**
+- Nova opção por tarefa: com Sonnet, Opus ou Fable, o modelo principal delega a leitura em volume (varrer código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, resumir) a um ajudante Haiku 5.5 e fica com o raciocínio, as decisões e as edições.
+- Novo tipo de agente `maestro:apoio`: Haiku 5.5, esforço low, sem permissão para editar arquivos (Edit, Write, NotebookEdit e Agent bloqueados). É o único tipo `maestro:*` oferecido ao modelo principal.
+- A tarefa com apoio leva uma nota ao modelo pedindo a delegação. A nota não aparece na linha da mensagem na conversa.
+- Em agente paralelo, a nota vai junto; se o agente não puder chamar outros agentes, ele segue sozinho.
+- Teste real: com o apoio ligado, o modelo principal delegou a leitura dos logs à Haiku sem precisar ser forçado.
+
+**Sugestão**
+- A sugestão passa a decidir também o apoio. A heurística procura pistas de volume de leitura (logs, tickets, "todos os", vários serviços, investigar, revisar, muitos arquivos citados); a Haiku responde um campo `apoio` junto com modelo e esforço.
+- Duas pistas novas na heurística: "causa" conta como análise, e logs, stack traces e erros 5xx contam como diagnóstico.
+- Trocar de modelo à mão mantém o apoio coerente: some com a Haiku e segue a sugestão para o modelo escolhido.
+
+**Custo e acompanhamento**
+- Custo estimado por tarefa pelos preços oficiais da API (US$ por milhão de tokens: Haiku 5.5 0,10/0,50, Sonnet 5.5 2/10, Opus 5.5 4/20, Fable 5.1 10/50). Leituras de cache passam a ser contadas à parte, com o preço próprio.
+- Com apoio, cada tarefa calcula também quanto teria custado sem ele e a parte dos tokens que foi para a Haiku.
+- Chamadas ao ajudante e as ferramentas que ele usa entram nas ações da tarefa principal; os tokens dele somam na conta dela.
+- Histórico das últimas 300 tarefas encerradas (concluídas, paradas ou com erro), guardado entre sessões.
+- Novo comando `/maestro relatorio`: tarefas, conclusão, tempo médio, custo médio e economia do apoio, por modelo, com e sem apoio.
+
+**Resumos**
+- Toda tarefa concluída ganha um resumo de uma linha feito pela Haiku.
+- O aviso de agente concluído espera o resumo por até 6 segundos; sem ele, mostra o título.
+
+**Calibração**
+- As tarefas de referência passam a ter o apoio esperado, e entra uma nova (leitura de logs de deploy).
+- `/maestro calibrar` mostra modelo e apoio, com placar separado para cada um.
+
+## 0.6.4
+
+- **Correção:** o modelo escolhido à mão era ignorado em três situações, que levavam a tarefa para outro modelo (o Fable escolhido rodava como Opus).
+  - Mensagens curtas e com anexo passavam direto, no modelo da sessão. Agora uma escolha manual vale para a próxima mensagem, mesmo curta.
+  - A escolha expirava em 60 segundos. Uma mensagem na fila atrás de outra tarefa perdia a escolha. Agora as escolhas ficam numa fila, casadas pelo texto da mensagem, e valem por até 30 minutos.
+  - Avisos de agentes abriam turnos que consumiam a escolha pendente. Agora esses turnos não a consomem.
+- Trocar de modelo à mão não sobe mais o esforço sozinho: Opus e Fable entram em medium.
+
+## 0.6.2
+
+- Nas sugestões automáticas, Opus e Fable ficam no máximo em medium, onde esses modelos já rendem o melhor. Vale para a heurística e para a Haiku (que recebe a regra no pedido). High, xhigh, max e Ultracode só por escolha manual.
+
+## 0.6.1
+
+- **Correção:** em modo sem tela (`claude -p`, scripts, orquestradores), o Maestro segurava o envio esperando uma confirmação que nunca vinha. Agora só segura onde existe barra; no app desktop espera até 1,5 segundo pela conexão do app.
+- As barras de aderência acompanham a escolha da Haiku, inclusive quando ela sobe para Opus ou Fable. Antes ficavam com os números da heurística.
+- A resposta da Haiku é lida com mais tolerância: aceita o nome do modelo com maiúsculas ou o id completo (por exemplo `claude-opus-5-5`).
+- Novo comando `/maestro calibrar`: roda 13 tarefas de referência pela heurística e pela Haiku e mostra uma tabela com o modelo esperado e o sugerido.
+
+## 0.6.0
+
+- **Ultracode por tarefa**, como sexto degrau do esforço: escolhido para uma tarefa, ela roda em xhigh com fluxos de trabalho orquestrados. Antes era uma chave da sessão ligada e desligada à mão.
+- O Maestro liga ou desliga o Ultracode (via `/effort`) antes de cada tarefa na conversa, só quando o estado precisa mudar. As linhas desse `/effort` não aparecem na conversa.
+- Agentes em paralelo não usam fluxos de trabalho: lá o Ultracode vira xhigh.
+- Se o Ultracode não estiver disponível (exige "dynamic workflows" em /config), a tarefa segue em xhigh e um aviso explica, sem travar o envio.
+- Rodapé e avisos em frases ("Respondendo com Opus 5.5, esforço high", "Agente concluiu (Sonnet 5.5): título").

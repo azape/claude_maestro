@@ -62,6 +62,10 @@ export type Task = {
   helperCache?: number
   // Resumo de uma linha do resultado, feito pela Haiku.
   summary?: string
+  // Agentes paralelos: o último texto que o agente escreveu e quando algo mudou por
+  // último (ferramenta nova, ferramenta terminada ou texto novo), lidos da conversa dele.
+  output?: string
+  lastActivityAt?: number
 }
 
 // Uma tarefa encerrada, guardada para o relatório de custo e acerto.

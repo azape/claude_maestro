@@ -6,11 +6,12 @@ import { effortMeter, modelPill, modelPillDuo } from './art'
 import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmtUsd, model } from './models'
 import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
+import { mergeYours, pulseFor, readActivity, wrapLines } from './activity'
 import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.7.0'
+const VERSION = '0.7.1'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -90,6 +91,11 @@ let bandRenders = 0
 const LIST_VIEW = '__list'
 // Página atual da lista de tarefas (0 = mais recentes).
 let listPage = 0
+// Detalhe da tarefa: aba aberta (atividade ou saída do agente) e quantas linhas da
+// saída estão roladas para cima a partir do fim. Voltam ao padrão ao abrir outra tarefa.
+let detailTab: 'activity' | 'output' = 'activity'
+let outBack = 0
+let detailOf = ''
 let lastBand: { surface: string; maxRows: number; cols: number; at: number } | null = null
 
 // ── Ações ────────────────────────────────────────────────────────────────
@@ -334,9 +340,43 @@ async function sendToTask($: $, task: Task, message: string) {
     ...t,
     status: 'running',
     endedAt: undefined,
-    actions: [...t.actions, { id: uid(), text: `Você: ${clip(message, 120)}`, state: 'ok' as const }].slice(-80),
+    lastActivityAt: Date.now(),
+    // A posição (quantas ferramentas já tinham rodado) mantém a mensagem no lugar certo
+    // quando a atividade é relida da conversa do agente.
+    actions: [
+      ...t.actions,
+      { id: `you-${t.actions.filter(a => !a.id.startsWith('you-')).length}-${uid()}`, text: `Você: ${clip(message, 120)}`, state: 'ok' as const },
+    ].slice(-80),
   }))
   await refreshStatus($)
+}
+
+// ── Atividade dos agentes paralelos ─────────────────────────────────────
+// Os eventos de ferramenta de um agente que o próprio Maestro lançou não passam pelos
+// hooks do Maestro. Então a atividade é lida da conversa do agente, a cada poucos
+// segundos: ferramentas (com estado), o último texto que ele escreveu e se terminou.
+
+// Quando o motor diz que o agente terminou, mas o turn.complete ainda não chegou.
+const doneSeen = new Map<string, number>()
+
+async function syncAgent($: $, t: Task): Promise<void> {
+  if (!t.agentId) return
+  const r = await $.session.messages({ agentId: t.agentId })
+  if (!Array.isArray(r)) return
+  const { tools, lastText } = readActivity(r)
+  await patchTask($, t.id, x => {
+    const merged = mergeYours(tools, x.actions)
+    const sig = (acts: Action[]) => acts.map(a => `${a.id}:${a.state}`).join('|')
+    const changed = sig(merged) !== sig(x.actions) || (lastText && lastText !== x.output)
+    if (!changed) return x
+    return {
+      ...x,
+      actions: merged.slice(-80),
+      tools: tools.length,
+      output: lastText ? lastText.slice(-6000) : x.output,
+      lastActivityAt: Date.now(),
+    }
+  })
 }
 
 async function stopTask($: $, task: Task) {
@@ -710,21 +750,40 @@ export const register: Register = on => {
       })().catch(() => undefined)
     })
 
-    // Rede de segurança: agentes que terminaram ou foram parados por fora da barra.
-    $.clock.every(4000, () => {
+    // Agentes paralelos: relê a atividade de cada um e confere se terminou, foi parado
+    // ou falhou por fora da barra (o turn.complete pode não chegar ao Maestro).
+    $.clock.every(3000, () => {
       void (async () => {
         const tasks = await read($, tasksA)
         const live = tasks.filter(t => t.kind === 'agent' && t.status === 'running' && t.agentId)
         if (live.length === 0) return
-        const list = await $.agent.list()
+        for (const t of live) await syncAgent($, t).catch(() => undefined)
+        const list = await $.agent.list().catch(() => [])
         for (const t of live) {
           const info = list.find(a => a.id === t.agentId)
-          if (info && (info.status === 'failed' || info.status === 'killed')) {
+          if (!info) continue
+          if (info.status === 'failed' || info.status === 'killed') {
             await patchTask($, t.id, x => ({
               ...x,
               status: info.status === 'failed' ? 'error' : 'stopped',
               endedAt: x.endedAt ?? Date.now(),
             }))
+            void finishTask($, t.id).catch(() => undefined)
+          } else if (info.status === 'completed' || info.status === 'idle') {
+            // Dá alguns segundos para o turn.complete (que traz os tokens) chegar antes.
+            const seen = doneSeen.get(t.id) ?? Date.now()
+            doneSeen.set(t.id, seen)
+            if (Date.now() - seen >= 6000) {
+              doneSeen.delete(t.id)
+              const cur = (await read($, tasksA)).find(x => x.id === t.id)
+              if (cur && cur.status === 'running') {
+                await patchTask($, t.id, x => ({ ...x, status: 'done', answer: x.answer || x.output, endedAt: x.endedAt ?? Date.now() }))
+                const summary = await finishTask($, t.id).catch(() => undefined)
+                $.ui.toast(`Agente concluiu (${model(t.model).name}): ${clip(summary ?? t.title, 90)}`)
+              }
+            }
+          } else {
+            doneSeen.delete(t.id)
           }
         }
         await refreshStatus($)
@@ -1002,8 +1061,19 @@ export const register: Register = on => {
       }
       const tasks = await read($, tasksA)
       const task = tasks.find(t => t.agentId === aid)
-      if (task && task.status !== 'stopped') {
+      if (task && task.status === 'done') {
+        // A barra já deu a tarefa por concluída pela conversa do agente: só soma os tokens.
+        await patchTask($, task.id, t => ({
+          ...t,
+          tokensIn: (t.tokensIn ?? 0) + tokensIn,
+          tokensOut: (t.tokensOut ?? 0) + tokensOut,
+          cacheRead: (t.cacheRead ?? 0) + cacheRead,
+          answer: e.answer || t.answer,
+        }))
+      } else if (task && task.status !== 'stopped') {
+        doneSeen.delete(task.id)
         const status: Task['status'] = e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'error'
+        await syncAgent($, task).catch(() => undefined)
         await patchTask($, task.id, t => ({
           ...t,
           status,
@@ -1168,6 +1238,10 @@ export const register: Register = on => {
               : t.status === 'stopped'
                 ? 'parado'
                 : ''
+      // Agente parado há mais de 2 minutos sem ferramenta rodando: o aviso vai na própria linha.
+      const p = pulseFor(t, now, model(t.model).color)
+      const stalled = p?.color === 'warning'
+      const shownDetail = stalled ? p!.text : detail
       const withHelper = Boolean(t.helper) && canHelp(t.model)
       // Na lista, as tarefas encerradas mostram o custo estimado à direita.
       const cost = fromList && !isLive(t) && (t.tokensOut ?? 0) > 0 ? fmtUsd(costs(t).cost) : ''
@@ -1183,8 +1257,8 @@ export const register: Register = on => {
             plain
             onPress={() => update($, viewA, () => (fromList ? `${LIST_VIEW}/${t.id}` : t.id))}
           />
-          <Text dimColor color={t.error ? 'error' : undefined}>
-            {detail ? fit(`› ${detail}`, detailCells - Math.floor(extra / 2)) : ''}
+          <Text dimColor={!stalled} color={t.error ? 'error' : stalled ? 'warning' : undefined}>
+            {shownDetail ? fit(`› ${shownDetail}`, detailCells - Math.floor(extra / 2)) : ''}
           </Text>
           <Box flexGrow={1} />
           {cost && <Text dimColor>{cost}</Text>}
@@ -1227,59 +1301,136 @@ export const register: Register = on => {
       const t = focused
       const m = model(t.model)
       const live = isLive(t)
+      const isAgent = t.kind === 'agent'
+      if (detailOf !== t.id) {
+        detailOf = t.id
+        detailTab = 'activity'
+        outBack = 0
+      }
+      const tab = isAgent ? detailTab : 'activity'
       const withHelper = Boolean(t.helper) && canHelp(t.model)
       const c = costs(t)
       const known = (t.tokensOut ?? 0) > 0 || (t.helperOut ?? 0) > 0
-      // Linha de custo e do Apoio Haiku: quanto foi para cada modelo e quanto custaria sem apoio.
+      // Linha do Apoio Haiku: quanto foi para a Haiku e quanto custaria sem apoio.
       const calls = t.helperCalls ?? 0
-      const helperText = withHelper
+      const helperLine = withHelper
         ? calls === 0
           ? live
-            ? 'apoio Haiku ligado, ainda sem chamadas'
-            : 'apoio Haiku ligado, o modelo não delegou nada'
-          : `apoio Haiku: ${calls} ${calls === 1 ? 'chamada' : 'chamadas'}${t.helperLive ? ` (${t.helperLive} em andamento)` : ''}, ${Math.round(c.helperShare * 100)}% dos tokens na Haiku`
+            ? 'Apoio Haiku ligado, ainda sem chamadas'
+            : 'Apoio Haiku ligado, o modelo não delegou nada'
+          : `Apoio Haiku: ${calls} ${calls === 1 ? 'chamada' : 'chamadas'}${t.helperLive ? ` (${t.helperLive} em andamento)` : ''}, ${Math.round(c.helperShare * 100)}% dos tokens na Haiku${c.solo > c.cost ? `, sem apoio seria ${fmtUsd(c.solo)}` : ''}`
         : ''
-      const costText = known
-        ? `Custo estimado ${fmtUsd(c.cost)}${withHelper && calls > 0 && c.solo > c.cost ? `, sem apoio seria ${fmtUsd(c.solo)}` : ''}`
-        : ''
-      const costLine = [costText, helperText].filter(Boolean).join(' · ')
-      const keep = Math.max(2, rowsMax - 8 - (costLine ? 1 : 0))
-      const meta = `${t.kind === 'main' ? 'conversa principal · ' : ''}${elapsed(t)} · ${t.tools} ferramentas${
+      // O custo vai no cabeçalho, junto do tempo e dos tokens: sobra uma linha para a atividade.
+      const meta = `${t.kind === 'main' ? 'conversa principal · ' : ''}${elapsed(t)} · ${t.tools} ${t.tools === 1 ? 'ferramenta' : 'ferramentas'}${
         t.tokensOut !== undefined ? ` · ${fmtTok(t.tokensIn)} in / ${fmtTok(t.tokensOut)} out` : ''
-      }${t.isolated ? ' · cópia isolada' : ''}`
+      }${known ? ` · ${fmtUsd(c.cost)}` : ''}${t.isolated ? ' · cópia isolada' : ''}`
+
+      // Estado do agente: o que está rodando agora, ou há quanto tempo nada muda.
+      const pulse = pulseFor(t, now, m.color)
+
+      // Linhas fixas fora da caixa e o espaço que sobra para o conteúdo.
+      const extras = (t.error ? 1 : 0) + (t.answer && !live ? 1 : 0) + (helperLine ? 1 : 0) + (isAgent && t.agentId && Input ? 1 : 0)
+      const gapTop = rowsMax - 1 - 2 - extras >= 5 ? 1 : 0
+      const content = Math.max(2, rowsMax - 1 - gapTop - 2 - extras)
+
+      // Saída do agente: o último texto que ele escreveu, quebrado na largura da caixa.
+      const W = Math.max(20, Math.floor((cols - 6) * k))
+      const outLines = wrapLines(t.output || t.answer || '', W)
+      const maxBack = Math.max(0, outLines.length - content)
+      outBack = Math.min(outBack, maxBack)
+      const outEnd = outLines.length - outBack
+      const outWin = outLines.slice(Math.max(0, outEnd - content), outEnd)
+      const scroll = (d: number) => {
+        outBack = Math.max(0, Math.min(maxBack, outBack + d))
+        $.ui.invalidate('ui.render')
+      }
+      const pickTab = (v: 'activity' | 'output') => {
+        detailTab = v
+        outBack = 0
+        $.ui.invalidate('ui.render')
+      }
+
+      const keep = Math.max(1, content - 1 - (pulse ? 1 : 0))
       return (
         <Box flexDirection="column" paddingX={1}>
           <Box flexDirection="row" gap={1} alignItems="center">
             <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => (inList ? LIST_VIEW : ''))} />
             {pill(t.model, t.effort, 'pill-d', t.ultra, withHelper)}
-            <Text dimColor>{fit(meta, cols - 40)}</Text>
+            <Text dimColor>{fit(meta, cols - (isAgent ? 62 : 40))}</Text>
             <Box flexGrow={1} />
-            {live && t.kind === 'agent' && <Button key="stop" label="Parar" onPress={() => stopTask($, t)} />}
+            {tab === 'output' && maxBack > 0 && (
+              <Box flexDirection="row" gap={1}>
+                <Button key="out-up" label="↑" dimColor={outBack >= maxBack} onPress={() => scroll(Math.max(1, content - 1))} />
+                <Button key="out-down" label="↓" dimColor={outBack === 0} onPress={() => scroll(-Math.max(1, content - 1))} />
+              </Box>
+            )}
+            {isAgent && (
+              <Box flexDirection="row" gap={1}>
+                <Button
+                  key="tab-act"
+                  label="Atividade"
+                  variant={tab === 'activity' ? 'primary' : undefined}
+                  dimColor={tab !== 'activity'}
+                  onPress={() => pickTab('activity')}
+                />
+                <Button
+                  key="tab-out"
+                  label="Saída"
+                  variant={tab === 'output' ? 'primary' : undefined}
+                  dimColor={tab !== 'output'}
+                  onPress={() => pickTab('output')}
+                />
+              </Box>
+            )}
+            {live && isAgent && <Button key="stop" label="Parar" onPress={() => stopTask($, t)} />}
           </Box>
-          <Box flexDirection="column" borderStyle="round" borderColor={m.color} paddingX={1}>
-            <Text bold>{fit(t.prompt, cols - 6)}</Text>
-            {t.actions.length === 0 && <Text dimColor>{live ? 'Analisando a tarefa…' : 'Nenhuma ferramenta usada.'}</Text>}
-            {t.actions.slice(-keep).map(a => (
-              <Text color={a.state === 'err' ? 'error' : a.state === 'run' ? m.color : undefined} dimColor={a.state === 'ok'}>
-                {fit(`${a.state === 'run' ? '▸' : a.state === 'ok' ? '✓' : '✕'} ${a.text}`, cols - 6)}
-              </Text>
-            ))}
+          <Box flexDirection="column" borderStyle="round" borderColor={m.color} paddingX={1} marginTop={gapTop}>
+            {tab === 'activity' ? (
+              <Box flexDirection="column">
+                <Text bold>{fit(t.prompt, cols - 6)}</Text>
+                {t.actions.length === 0 && !pulse && <Text dimColor>{live ? 'Analisando a tarefa…' : 'Nenhuma ferramenta usada.'}</Text>}
+                {/* a ferramenta em andamento aparece só na linha de estado, com o tempo */}
+                {t.actions.filter(a => !(pulse && isAgent && a.state === 'run' && a === [...t.actions].reverse().find(x => x.state === 'run' && !x.id.startsWith('you-')))).slice(-keep).map(a => (
+                  <Text color={a.state === 'err' ? 'error' : a.state === 'run' ? m.color : undefined} dimColor={a.state === 'ok'}>
+                    {fit(`${a.state === 'run' ? '▸' : a.state === 'ok' ? '✓' : '✕'} ${a.text}`, cols - 6)}
+                  </Text>
+                ))}
+                {pulse && (
+                  <Text color={pulse.color} dimColor={!pulse.color}>
+                    {fit(pulse.text, cols - 6)}
+                  </Text>
+                )}
+              </Box>
+            ) : outWin.length === 0 ? (
+              <Text dimColor>{live ? 'O agente ainda não escreveu nada; a saída aparece aqui assim que ele escrever.' : 'Sem texto de saída.'}</Text>
+            ) : (
+              <Box flexDirection="column">
+                {outWin.map((line, i) => (
+                  <Text key={`o-${i}`}>{line || ' '}</Text>
+                ))}
+              </Box>
+            )}
           </Box>
           {t.error && <Text color="error">{fit(t.error, cols - 2)}</Text>}
           {t.answer && !live && <Text dimColor>{fit(t.summary ? `Resumo: ${t.summary}` : `Resultado: ${t.answer}`, cols - 2)}</Text>}
-          {costLine && (
-            <Text dimColor color={withHelper && calls > 0 ? HAIKU.color : undefined}>
-              {fit(costLine, cols - 2)}
+          {helperLine && (
+            <Text dimColor color={calls > 0 ? HAIKU.color : undefined}>
+              {fit(helperLine, cols - 2)}
             </Text>
           )}
-          {t.kind === 'agent' && t.agentId && Input && (
-            <Input
-              key={`msg-${t.id}`}
-              label="Falar com o agente "
-              placeholder={live ? 'corrija o rumo sem parar o agente' : 'peça um ajuste ou uma continuação'}
-              submitLabel="enviar"
-              onSubmit={v => sendToTask($, t, v)}
-            />
+          {isAgent && t.agentId && Input && (
+            // O campo ocupa a linha toda, deixando só o "enviar" no fim.
+            <Box flexDirection="row" alignItems="center" gap={1}>
+              <Text dimColor>Falar com o agente</Text>
+              <Box flexGrow={1}>
+                <Input
+                  key={`msg-${t.id}`}
+                  placeholder={live ? 'corrija o rumo ou peça o status, sem parar o agente' : 'peça um ajuste ou uma continuação'}
+                  submitLabel="enviar"
+                  onSubmit={v => sendToTask($, t, v)}
+                />
+              </Box>
+            </Box>
           )}
         </Box>
       )

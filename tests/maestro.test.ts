@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { CALIBRATION } from '../hooks/calibration'
 import { parseAi, recommend } from '../hooks/recommend'
+import { mergeYours, pulseFor, readActivity, wrapLines } from '../hooks/activity'
 
 const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
@@ -654,7 +655,8 @@ test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o 
   expect(await ui.find({ type: 'Text', text: /Achou a causa/ })).toBeDefined()
   await ui.press({ key: String(main?.key) })
   // Opus: 100k in (0,40) + 10k out (0,20); Haiku: 800k in (0,08) + 20k out (0,01) => 0,69; sem apoio: 900k (3,60) + 30k (0,60) => 4,20
-  expect(await ui.find({ type: 'Text', text: /Custo estimado US\$ 0,69, sem apoio seria US\$ 4,20 · apoio Haiku: 1 chamada, 88% dos tokens na Haiku/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /100\.0k in \/ 10\.0k out · US\$ 0,69/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Apoio Haiku: 1 chamada, 88% dos tokens na Haiku, sem apoio seria US\$ 4,20/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Resumo: Achou a causa/ })).toBeDefined()
   await ui.press({ key: 'back' })
 
@@ -686,5 +688,61 @@ test('Apoio Haiku: some com a Haiku, liga e desliga à mão e acompanha o agente
   expect(spawned.length).toBe(1)
   expect(spawned[0]).toContain('maestro:apoio')
   expect(spawned[0]!.startsWith(REFACTOR)).toBe(true)
+  await ui.unmount()
+})
+
+test('agente paralelo: atividade e saída lidas da conversa dele, aviso quando para de mexer', async () => {
+  const msgs = [
+    { role: 'user' as const, text: REFACTOR, toolUses: [] },
+    {
+      role: 'assistant' as const,
+      text: 'Vou ler o módulo de pagamentos primeiro.',
+      toolUses: [
+        { tool_use_id: 't1', tool: 'Read', input: { file_path: '/repo/payments/consumer.ts' }, text: 'ok' },
+        { tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' } },
+      ],
+    },
+  ]
+  const { tools, lastText } = readActivity(msgs)
+  expect(tools.map(a => a.state)).toEqual(['ok', 'run'])
+  expect(tools[0]!.text).toMatch(/consumer\.ts/)
+  expect(lastText).toBe('Vou ler o módulo de pagamentos primeiro.')
+
+  // a sua mensagem enviada depois da primeira ferramenta volta para esse ponto
+  const merged = mergeYours(tools, [{ id: 'you-1-x', text: 'Você: qual o status?', state: 'ok' }])
+  expect(merged.map(a => a.id)).toEqual(['t1', 'you-1-x', 't2'])
+
+  const base = {
+    id: 'a', kind: 'agent' as const, prompt: REFACTOR, title: 'x', model: 'sonnet' as const, effort: 'medium' as const,
+    isolated: false, status: 'running' as const, startedAt: 0, tools: 2, actions: merged,
+  }
+  expect(pulseFor({ ...base, lastActivityAt: 0 }, 30000, '#4c8dff')?.text).toMatch(/npm test · em andamento há 30s/)
+  const idle = pulseFor({ ...base, actions: tools.map(a => ({ ...a, state: 'ok' as const })), lastActivityAt: 0 }, 150000, '#4c8dff')
+  expect(idle?.text).toMatch(/Sem atividade há 2m/)
+  expect(idle?.color).toBe('warning')
+  expect(pulseFor({ ...base, status: 'done' }, 150000, '#4c8dff')).toBe(null)
+
+  // a saída quebra por palavras na largura
+  expect(wrapLines('**Plano**\numa duas tres quatro cinco', 10)).toEqual(['Plano', 'uma duas', 'tres', 'quatro', 'cinco'])
+})
+
+test('detalhe de agente paralelo: abas de atividade e saída, campo de mensagem em linha própria', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ag1' }))
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND(13) })
+  await ui.press({ key: 'mode-agent' })
+  await pickCard(ui as never, 'sonnet')
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  const row = (await ui.findAll({ type: 'Button' })).find(b => /^refatorar/.test(String(b.props.label)))
+  await ui.press({ key: String(row?.key) })
+  expect((await ui.find({ key: 'tab-act' }))?.props.variant).toBe('primary')
+  expect(await ui.find({ type: 'Text', text: /Trabalhando · última atividade há/ })).toBeDefined()
+  await ui.press({ key: 'tab-out' })
+  expect((await ui.find({ key: 'tab-out' }))?.props.variant).toBe('primary')
+  expect(await ui.find({ type: 'Text', text: /a saída aparece aqui/ })).toBeDefined()
   await ui.unmount()
 })
