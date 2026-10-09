@@ -71,3 +71,11 @@ export function modelPill(name: string, color: string): string {
   const w = 10 + name.length * 7
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="18" viewBox="0 0 ${w} 18"><rect width="${w}" height="18" rx="9" fill="${color}" fill-opacity="0.18"/><text x="${w / 2}" y="13" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="600" fill="${color}">${esc(name)}</text></svg>`
 }
+
+// Selo duplo: o modelo principal e, colado à direita, o ajudante (Apoio Haiku).
+export function modelPillDuo(name: string, color: string, extra: string, extraColor: string): string {
+  const w1 = 10 + name.length * 7
+  const w2 = 8 + extra.length * 7
+  const w = w1 + w2
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="18" viewBox="0 0 ${w} 18"><rect width="${w}" height="18" rx="9" fill="${extraColor}" fill-opacity="0.18"/><rect width="${w1}" height="18" rx="9" fill="${color}" fill-opacity="0.28"/><text x="${w1 / 2}" y="13" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="600" fill="${color}">${esc(name)}</text><text x="${w1 + w2 / 2 - 2}" y="13" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="600" fill="${extraColor}">${esc(extra)}</text></svg>`
+}

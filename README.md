@@ -20,6 +20,19 @@ Cada modelo aparece como um cartão com cor, custo e a aderência à tarefa. No 
 
 **Ultracode** é o sexto degrau do esforço, depois do max, como no seletor do próprio app: escolhido para uma tarefa, ela roda em xhigh com fluxos de trabalho orquestrados. Por baixo, o Ultracode é uma chave da sessão que só o `/effort` altera; o Maestro a liga ou desliga antes de cada tarefa na conversa, só quando o estado precisa mudar, e essas linhas não aparecem na conversa. Agentes em paralelo não usam fluxos de trabalho, então lá o Ultracode vira xhigh. Se o Ultracode não estiver disponível (exige "dynamic workflows" ligado em /config), a tarefa segue em xhigh e um aviso explica.
 
+### Apoio Haiku
+
+O botão **Apoio Haiku**, à direita da linha do esforço, aparece quando o modelo é Sonnet, Opus ou Fable. Ligado, a tarefa roda em dupla: o modelo escolhido raciocina, decide e edita, e delega a um ajudante Haiku 5.5 o trabalho de leitura em volume (varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, resumir). A Haiku 5.5 custa US$ 0,10 por milhão de tokens de entrada, contra US$ 4 do Opus 5.5, e a maior parte dos tokens de uma tarefa é leitura.
+
+- A sugestão já decide se liga o apoio: a heurística procura pistas de volume de leitura (logs, tickets, "todos os", vários serviços, investigar, revisar) e a Haiku opina junto com o modelo. Tarefa focada fica sem apoio; consulta pura vai inteira para a Haiku.
+- O ajudante é o agente `maestro:apoio`: Haiku 5.5, esforço low, sem permissão para editar arquivos. A tarefa leva uma nota pedindo ao modelo que delegue; na conversa, a mensagem aparece sem a nota.
+- Na lista, a tarefa ganha o selo "+ Haiku" e cada chamada ao ajudante aparece como "Haiku: ..." no passo atual. Os detalhes mostram o custo estimado, quanto seria sem o apoio e quantos tokens foram para a Haiku.
+- Em agente paralelo a nota vai junto; se o agente não puder chamar outros agentes, ele segue sozinho.
+
+### Custo e resumos
+
+Cada tarefa encerrada ganha um resumo de uma linha feito pela Haiku, que aparece na lista, nos detalhes e no aviso de agente concluído. Os detalhes mostram o custo estimado pelos preços da API (em `hooks/models.ts`); a lista completa mostra o custo de cada tarefa encerrada. `/maestro relatorio` junta as últimas 300 tarefas por modelo, com e sem apoio: quantas, quantas concluídas, tempo médio, custo médio e a economia do apoio. Assinaturas cobram de outro jeito; use os valores para comparar modelos entre si.
+
 O rodapé mostra em frase o que está acontecendo, por exemplo "Respondendo com Opus 5.5, esforço high" e, depois, "Última resposta com Opus 5.5, esforço high".
 
 ### Rodar em
@@ -41,7 +54,8 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 - **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio.
 - **Recolher** ou `/maestro`: esconde e mostra a barra.
 - `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável).
-- `/maestro calibrar`: roda 13 tarefas de referência, do trivial ao muito difícil, pela heurística e pelo Haiku, e mostra uma tabela com o modelo esperado e o sugerido. Use para conferir se as sugestões chegam a Opus e Fable.
+- `/maestro calibrar`: roda as tarefas de referência de `hooks/calibration.ts`, do trivial ao muito difícil, pela heurística e pela Haiku, e mostra o modelo e o apoio esperados contra os sugeridos.
+- `/maestro relatorio`: custo, tempo e conclusão das tarefas encerradas, por modelo, com e sem apoio.
 - `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.
 
 ## Como funciona por baixo

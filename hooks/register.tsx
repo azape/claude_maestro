@@ -1,16 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { Action, Choice, Effort, LastRun, Mode, ModelId, Suggestion, Task } from '../types'
-import { effortMeter, modelPill } from './art'
-import { MODELS, agentType, family, fitEffort, model } from './models'
+import type { Action, Choice, Effort, HistoryEntry, LastRun, Mode, ModelId, Suggestion, Task } from '../types'
+import { effortMeter, modelPill, modelPillDuo } from './art'
+import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmtUsd, model } from './models'
 import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
 import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.6.8'
+const VERSION = '0.7.0'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -21,6 +21,7 @@ const choiceA = atom({ plugin: 'maestro', key: 'choice' } as const, {
   ultra: false,
   isOverride: false,
   isolated: false,
+  helper: false,
 })
 const tasksA = atom({ plugin: 'maestro', key: 'tasks' } as const, [])
 const viewA = atom({ plugin: 'maestro', key: 'view' } as const, '')
@@ -39,8 +40,24 @@ Do not commit, push or open pull requests unless the task asks for it. Never run
 If the task is ambiguous, take the most reasonable reading and state the assumption in your report.
 Finish with a short report in the same language the task was written in: what you changed (files), how you verified it, and what is left open or risky.`
 
+// O ajudante do Apoio Haiku: lê, busca, consulta e resume para o modelo principal.
+const HELPER_PROMPT = `You are the Haiku support agent of the Maestro panel. A stronger lead model delegates reading-heavy work to you so it can keep its own context and budget for reasoning: searching the codebase, reading files and logs, querying tools (Jira, Slack, databases, documentation) and summarizing what you find.
+Never edit files and never run commands that change state (no installs, writes, git commits, deploys, migrations). Reading commands are fine.
+Be fast and frugal: go straight to the relevant places, stop once you have what was asked.
+Return a compact, factual report: what you found, with file paths and line numbers, ticket ids or record ids, quoting only the essential lines. State plainly what you could not find or could not verify. Write in the language of the request.`
+
+// Nota que acompanha a tarefa quando o Apoio Haiku está ligado. Na conversa, a linha
+// da mensagem aparece sem ela (o modelo a lê; você não precisa vê-la).
+const NOTE_MARK = '[Maestro: apoio Haiku ligado]'
+const HELPER_NOTE = `${NOTE_MARK} Delegue ao agente maestro:${HELPER_TYPE} (Haiku 5.5, rápido e barato) o trabalho de leitura em volume: varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, e resumir o que encontrar. Pode chamar vários em paralelo, cada um com um recorte claro. Fique com o raciocínio, as decisões e as edições, e confira você mesmo os achados críticos antes de agir. Se a ferramenta de agentes não estiver disponível, siga sozinho.`
+const withNote = (text: string, helper: boolean) => (helper ? `${text}\n\n${HELPER_NOTE}` : text)
+const stripNote = (text: string) => {
+  const i = text.indexOf(NOTE_MARK)
+  return i >= 0 ? text.slice(0, i).trimEnd() : text
+}
+
 // Estado que só vive enquanto o módulo está carregado.
-type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; at: number }
+type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
 // Escolhas à espera do turno da conversa, na ordem de envio. Casadas pelo texto da
 // mensagem: uma mensagem na fila pode começar minutos depois, e avisos de agentes
 // podem abrir turnos no meio do caminho.
@@ -57,7 +74,9 @@ function takeMain(turnText: string): Pending | undefined {
   const i = pendingMain.findIndex(p => t.includes(norm(p.text)) || norm(p.text).includes(t))
   return i >= 0 ? pendingMain.splice(i, 1)[0] : undefined
 }
-const turnChoice = new Map<string, { model: ModelId; effort: Effort; ultra: boolean }>()
+const turnChoice = new Map<string, { model: ModelId; effort: Effort; ultra: boolean; helper: boolean }>()
+// Ajudantes do Apoio Haiku em andamento: id do agente -> tarefa que o chamou.
+const helperOf = new Map<string, string>()
 // Ultracode na sessão, como o /effort respondeu por último; null enquanto não sabemos.
 let sessionUltra: boolean | null = null
 // Linhas do /effort que o próprio Maestro dispara ficam fora da conversa.
@@ -95,7 +114,7 @@ async function refreshStatus($: $) {
 async function resetDraft($: $) {
   await update($, draftA, () => '')
   await update($, suggestionA, () => null)
-  await update($, choiceA, c => ({ ...c, ultra: false, isOverride: false }))
+  await update($, choiceA, c => ({ ...c, ultra: false, helper: false, isOverride: false }))
 }
 
 async function setDraft($: $, text: string) {
@@ -109,11 +128,12 @@ async function setDraft($: $, text: string) {
     if (!trimmed) await update($, choiceA, c => ({ ...c, isOverride: false }))
     return
   }
-  await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false }))
+  await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false, helper: s.helper }))
 }
 
 async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void> {
   const effort = fitEffort(choice.model, choice.effort)
+  const helper = choice.helper && canHelp(choice.model)
   const task: Task = {
     id: uid(),
     kind: 'agent',
@@ -121,6 +141,7 @@ async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void
     title: titleOf(prompt),
     model: choice.model,
     effort,
+    helper,
     isolated: choice.isolated,
     status: 'starting',
     startedAt: Date.now(),
@@ -132,7 +153,7 @@ async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void
 
   try {
     const r = await $.agent.spawn({
-      prompt,
+      prompt: withNote(prompt, helper),
       description: clip(task.title, 40),
       subagentType: `maestro:${agentType(choice.model, effort, choice.isolated)}`,
     })
@@ -203,10 +224,11 @@ async function launch($: $, text: string, choice: Choice): Promise<'main' | 'age
     return 'agent'
   }
   const ultraOn = await ensureUltra($, choice.ultra)
-  const pending: Pending = { text, model: choice.model, effort, ultra: choice.ultra && ultraOn, at: Date.now() }
+  const helper = choice.helper && canHelp(choice.model)
+  const pending: Pending = { text, model: choice.model, effort, ultra: choice.ultra && ultraOn, helper, at: Date.now() }
   queueMain(pending)
   try {
-    await $.prompt.submit({ text, asUser: true })
+    await $.prompt.submit({ text: withNote(text, helper), asUser: true })
   } catch (err) {
     const i = pendingMain.indexOf(pending)
     if (i >= 0) pendingMain.splice(i, 1)
@@ -255,7 +277,7 @@ async function refineHeld($: $, id: string, text: string, base: Suggestion | nul
       const cur = await read($, heldA)
       if (s && cur && cur.id === id) {
         await update($, suggestionA, () => s)
-        await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false }))
+        await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false, helper: s.helper }))
       }
     }
   } catch {
@@ -272,7 +294,8 @@ async function holdTask($: $, text: string) {
   await update($, heldA, () => ({ id, text, thinking: true, paused: false, secondsLeft: null }))
   await update($, draftA, () => text)
   await update($, suggestionA, () => base)
-  if (base) await update($, choiceA, c => ({ ...c, model: base.model, effort: base.effort, ultra: false, isOverride: false }))
+  if (base)
+    await update($, choiceA, c => ({ ...c, model: base.model, effort: base.effort, ultra: false, helper: base.helper, isOverride: false }))
   void refineHeld($, id, text, base)
 }
 
@@ -284,8 +307,15 @@ async function pickModel($: $, id: ModelId) {
     model: id,
     // Trocar de modelo não sobe o esforço sozinho: Opus e Fable entram em medium.
     effort: suggestion && suggestion.model === id ? suggestion.effort : capAuto(id, model(id).defaultEffort),
+    // O apoio só existe acima da Haiku; ao trocar, segue a sugestão para aquele modelo.
+    helper: canHelp(id) && (suggestion && suggestion.model === id ? suggestion.helper : c.helper),
     isOverride: true,
   }))
+}
+
+async function toggleHelper($: $) {
+  await pauseHeld($)
+  await update($, choiceA, c => ({ ...c, helper: canHelp(c.model) && !c.helper, isOverride: true }))
 }
 
 async function sendToTask($: $, task: Task, message: string) {
@@ -318,6 +348,7 @@ async function stopTask($: $, task: Task) {
     }
   }
   await patchTask($, task.id, t => ({ ...t, status: 'stopped', endedAt: Date.now() }))
+  void finishTask($, task.id).catch(() => undefined)
   await refreshStatus($)
 }
 
@@ -337,7 +368,7 @@ async function askHaiku($: $) {
     const s = r.isAnswered ? parseAi(r.text, base) : null
     if (s) {
       await update($, suggestionA, () => s)
-      await update($, choiceA, c => ({ ...c, model: s.model, effort: s.effort, isOverride: false }))
+      await update($, choiceA, c => ({ ...c, model: s.model, effort: s.effort, helper: s.helper, isOverride: false }))
     } else {
       $.ui.toast('O Haiku não respondeu em formato válido; mantive a sugestão local')
     }
@@ -373,9 +404,17 @@ async function hasBand($: $): Promise<boolean> {
   }
 }
 
-async function registerMainTask($: $, turnId: string, fam: ModelId | undefined, effort: unknown, ultra: boolean) {
-  const text = turnText.get(turnId)
-  if (text === undefined || text.trimStart().startsWith('<')) return
+async function registerMainTask(
+  $: $,
+  turnId: string,
+  fam: ModelId | undefined,
+  effort: unknown,
+  ultra: boolean,
+  helper: boolean,
+) {
+  const raw = turnText.get(turnId)
+  if (raw === undefined || raw.trimStart().startsWith('<')) return
+  const text = stripNote(raw)
   const id = `main-${turnId}`
   if ((await read($, tasksA)).some(t => t.id === id)) return
   const ef: Effort = effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh' || effort === 'max' ? effort : 'medium'
@@ -388,6 +427,7 @@ async function registerMainTask($: $, turnId: string, fam: ModelId | undefined, 
     model: fam ?? 'other',
     effort: ef,
     ultra,
+    helper: helper || raw.includes(NOTE_MARK),
     isolated: false,
     status: 'running',
     startedAt: Date.now(),
@@ -399,34 +439,164 @@ async function registerMainTask($: $, turnId: string, fam: ModelId | undefined, 
   await refreshStatus($)
 }
 
-// Roda um conjunto fixo de tarefas, do trivial ao muito difícil, pela heurística e
-// pelo Haiku, e mostra onde cada um acerta a faixa esperada.
+// ── Custo, histórico e resumos ──────────────────────────────────────────
+
+// Custo da tarefa como rodou e quanto seria se o modelo principal tivesse lido tudo.
+function costs(t: Task): { cost: number; solo: number; helperShare: number } {
+  const tin = t.tokensIn ?? 0
+  const tout = t.tokensOut ?? 0
+  const tc = t.cacheRead ?? 0
+  const hin = t.helperIn ?? 0
+  const hout = t.helperOut ?? 0
+  const hc = t.helperCache ?? 0
+  const main = t.model === 'other' ? 'sonnet' : t.model
+  const cost = costOf(main, tin, tout, tc) + costOf('haiku', hin, hout, hc)
+  const solo = costOf(main, tin + hin, tout + hout, tc + hc)
+  const all = tin + tout + tc + hin + hout + hc
+  return { cost, solo, helperShare: all > 0 ? (hin + hout + hc) / all : 0 }
+}
+
+const HISTORY_MAX = 300
+
+async function recordHistory($: $, t: Task) {
+  if (t.status === 'running' || t.status === 'starting') return
+  const c = costs(t)
+  const entry: HistoryEntry = {
+    at: t.endedAt ?? Date.now(),
+    kind: t.kind,
+    model: t.model,
+    effort: t.effort,
+    helper: Boolean(t.helper),
+    status: t.status,
+    ms: (t.endedAt ?? Date.now()) - t.startedAt,
+    tokensIn: t.tokensIn ?? 0,
+    tokensOut: t.tokensOut ?? 0,
+    cacheRead: t.cacheRead ?? 0,
+    helperCalls: t.helperCalls ?? 0,
+    helperIn: t.helperIn ?? 0,
+    helperOut: t.helperOut ?? 0,
+    helperCache: t.helperCache ?? 0,
+    cost: c.cost,
+    costSolo: c.solo,
+  }
+  try {
+    const prev = (await $.store.get('history')) as HistoryEntry[] | undefined
+    await $.store.set('history', [...(Array.isArray(prev) ? prev : []), entry].slice(-HISTORY_MAX))
+  } catch {
+    // histórico é só para o relatório
+  }
+}
+
+// Resumo de uma linha do resultado, pela Haiku: aparece na lista e no aviso.
+async function summarize($: $, id: string): Promise<string | undefined> {
+  const t = (await read($, tasksA)).find(x => x.id === id)
+  if (!t || !t.answer || t.answer.length < 60) return undefined
+  try {
+    const r = await $.model.complete({
+      model: 'haiku',
+      prompt: `Resuma em uma frase de no máximo 90 caracteres, em português, o resultado desta tarefa de programação. Diga o que foi feito ou encontrado, sem rodeios. Responda só com a frase.\n\nTarefa: ${clip(t.prompt, 400)}\n\nResultado:\n${t.answer.slice(0, 6000)}`,
+      effort: 'low',
+      maxTokens: 80,
+      timeoutMs: 15000,
+    })
+    if (!r.isAnswered) return undefined
+    const line = r.text.replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim()
+    if (!line) return undefined
+    const summary = clip(line, 110)
+    await patchTask($, id, x => ({ ...x, summary }))
+    return summary
+  } catch {
+    return undefined
+  }
+}
+
+// Fecha a conta de uma tarefa encerrada: histórico e resumo.
+async function finishTask($: $, id: string): Promise<string | undefined> {
+  const t = (await read($, tasksA)).find(x => x.id === id)
+  if (!t) return undefined
+  await recordHistory($, t)
+  return t.status === 'done' ? summarize($, id) : undefined
+}
+
+// Roda as tarefas de referência pela heurística e pela Haiku e mostra onde cada um
+// acerta o modelo esperado e a decisão do Apoio Haiku.
 async function calibrate($: $): Promise<string> {
   const rows = await Promise.all(
-    CALIBRATION.map(async ([expected, task]) => {
+    CALIBRATION.map(async ([expected, task, wantHelper]) => {
       const base = recommend(task)
-      let ai = 'sem resposta'
+      let ai: Suggestion | null = null
+      let aiNote = 'sem resposta'
       try {
         const r = await $.model.complete({ model: 'haiku', prompt: AI_PROMPT(task), effort: 'low', maxTokens: 300, timeoutMs: 20000 })
-        const s = r.isAnswered && base ? parseAi(r.text, base) : null
-        ai = s ? `${s.model} · ${s.effort}` : r.isAnswered ? 'resposta inválida' : `falhou (${r.reason})`
+        ai = r.isAnswered && base ? parseAi(r.text, base) : null
+        aiNote = ai ? '' : r.isAnswered ? 'resposta inválida' : `falhou (${r.reason})`
       } catch {
         // mantém "sem resposta"
       }
-      return { expected, task, heur: base ? `${base.model} · ${base.effort}` : 'nenhuma', ai }
+      return { expected, task, wantHelper, base, ai, aiNote }
     }),
   )
-  const ok = (got: string, exp: string) => (got.startsWith(exp) ? '✓' : '✗')
-  const heurHits = rows.filter(r => r.heur.startsWith(r.expected)).length
-  const aiHits = rows.filter(r => r.ai.startsWith(r.expected)).length
+  const label = (s: Suggestion | null) => (s ? `${s.model} · ${s.effort}${s.helper ? ' + apoio' : ''}` : '')
+  const mark = (s: Suggestion | null, exp: ModelId, want: boolean) =>
+    !s ? '✗' : s.model !== exp ? '✗' : s.helper !== want ? '◐' : '✓'
+  const hits = (pick: (r: (typeof rows)[number]) => Suggestion | null) => ({
+    model: rows.filter(r => pick(r)?.model === r.expected).length,
+    helper: rows.filter(r => pick(r) && pick(r)!.helper === r.wantHelper).length,
+  })
+  const h = hits(r => r.base)
+  const a = hits(r => r.ai)
   return [
     `**Calibração das sugestões** (${rows.length} tarefas)`,
     '',
+    '✓ modelo e apoio certos · ◐ modelo certo, apoio errado · ✗ modelo errado',
+    '',
     '| Esperado | Heurística | Haiku | Tarefa |',
     '| --- | --- | --- | --- |',
-    ...rows.map(r => `| ${r.expected} | ${ok(r.heur, r.expected)} ${r.heur} | ${ok(r.ai, r.expected)} ${r.ai} | ${clip(r.task, 70)} |`),
+    ...rows.map(
+      r =>
+        `| ${r.expected}${r.wantHelper ? ' + apoio' : ''} | ${mark(r.base, r.expected, r.wantHelper)} ${label(r.base) || 'nenhuma'} | ${r.ai ? `${mark(r.ai, r.expected, r.wantHelper)} ${label(r.ai)}` : r.aiNote} | ${clip(r.task, 70)} |`,
+    ),
     '',
-    `Heurística acertou ${heurHits} de ${rows.length}; Haiku acertou ${aiHits} de ${rows.length}.`,
+    `Modelo: heurística acertou ${h.model} de ${rows.length}; Haiku acertou ${a.model} de ${rows.length}.`,
+    `Apoio Haiku: heurística acertou ${h.helper} de ${rows.length}; Haiku acertou ${a.helper} de ${rows.length}.`,
+  ].join('\n')
+}
+
+// Relatório das tarefas encerradas: custo, tempo e acerto por modelo, com e sem apoio.
+async function report($: $): Promise<string> {
+  const raw = (await $.store.get('history')) as HistoryEntry[] | undefined
+  const list = Array.isArray(raw) ? raw : []
+  if (list.length === 0) return 'Maestro: nenhuma tarefa encerrada ainda. O relatório começa a contar a partir das próximas.'
+  const groups = new Map<string, HistoryEntry[]>()
+  for (const e of list) {
+    const key = `${e.model === 'other' ? 'sessão' : e.model}${e.helper ? ' + apoio' : ''}`
+    groups.set(key, [...(groups.get(key) ?? []), e])
+  }
+  const order = ['haiku', 'sonnet', 'sonnet + apoio', 'opus', 'opus + apoio', 'fable', 'fable + apoio', 'sessão']
+  const keys = [...groups.keys()].sort((x, y) => (order.indexOf(x) + 99) % 99 - (order.indexOf(y) + 99) % 99)
+  const avg = (xs: number[]) => (xs.length ? xs.reduce((p, c) => p + c, 0) / xs.length : 0)
+  const total = list.reduce((p, e) => p + e.cost, 0)
+  const solo = list.reduce((p, e) => p + e.costSolo, 0)
+  const lines = keys.map(k => {
+    const g = groups.get(k)!
+    const ok = g.filter(e => e.status === 'done').length
+    const share = avg(
+      g.map(e => {
+        const all = e.tokensIn + e.tokensOut + e.cacheRead + e.helperIn + e.helperOut + e.helperCache
+        return all ? (e.helperIn + e.helperOut + e.helperCache) / all : 0
+      }),
+    )
+    return `| ${k} | ${g.length} | ${Math.round((100 * ok) / g.length)}% | ${fmtDur(avg(g.map(e => e.ms)))} | ${fmtUsd(avg(g.map(e => e.cost)))} | ${k.includes('apoio') ? `${Math.round(share * 100)}% na Haiku, economia de ${fmtUsd(avg(g.map(e => e.costSolo - e.cost)))}` : ''} |`
+  })
+  return [
+    `**Relatório do Maestro** (${list.length} tarefas encerradas, as mais recentes ${HISTORY_MAX} ficam guardadas)`,
+    '',
+    '| Modelo | Tarefas | Concluídas | Tempo médio | Custo médio | Apoio Haiku |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...lines,
+    '',
+    `Custo estimado no total: ${fmtUsd(total)}. Sem o apoio, as mesmas tarefas teriam custado cerca de ${fmtUsd(solo)}.`,
+    'Estimativa pelos preços da API por milhão de tokens (models.ts); assinaturas cobram de outro jeito, então use como comparação entre modelos.',
   ].join('\n')
 }
 
@@ -447,7 +617,7 @@ async function statusText($: $): Promise<string> {
       : 'barra: nenhum desenho ainda (se isto persistir, o app não pediu a barra ao mod)',
     `campo de mensagem observável: ${observedDraft ? 'sim' : 'ainda não (no app desktop o campo é do app; a sugestão vem ao enviar)'}`,
     `modo: ${await read($, modeA)} · confirmar antes de enviar: ${(await read($, confirmA)) ? 'sim' : 'não'} · conversa ocupada: ${(await read($, mainBusyA)) ? 'sim' : 'não'}`,
-    `tarefas: ${tasks.length} (${tasks.filter(isLive).length} em andamento)`,
+    `tarefas: ${tasks.length} (${tasks.filter(isLive).length} em andamento) · ajudantes Haiku em andamento: ${helperOf.size}`,
   ].join('\n')
 }
 
@@ -457,8 +627,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'maestro',
-      description: 'Recolhe ou abre a barra; "status" mostra o diagnóstico, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões',
-      argumentHint: '[status|confirmar|calibrar]',
+      description: 'Recolhe ou abre a barra; "status" mostra o diagnóstico, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto',
+      argumentHint: '[status|confirmar|calibrar|relatorio]',
     })
     await $.command.register({
       name: 'maestro-run',
@@ -497,6 +667,19 @@ export const register: Register = on => {
         }
       }
     }
+    jobs.push(
+      $.agent
+        .register({
+          name: HELPER_TYPE,
+          description:
+            'Haiku 5.5 support agent (fast and cheap). Use it only when the user message carries the "[Maestro: apoio Haiku ligado]" note: delegate reading-heavy work to it (searching the codebase, reading many files or logs, querying Jira, Slack, databases or docs, summarizing). It never edits files.',
+          prompt: HELPER_PROMPT,
+          model: 'claude-haiku-5-5',
+          effort: 'low',
+          disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'Agent'],
+        })
+        .catch(() => undefined),
+    )
     await Promise.all(jobs)
 
     // A barra pode ter sido montada antes de o mod carregar: pede o redesenho algumas vezes.
@@ -558,8 +741,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Os tipos maestro:* são da barra; o modelo principal não os vê.
-  on('agent.offer', ($, e, next) => (e.agent.startsWith('maestro:') ? { isOffered: false } : next(e))).catch(
+  // Os tipos maestro:* são da barra e o modelo principal não os vê, exceto o ajudante
+  // do Apoio Haiku, que ele chama quando a tarefa traz a nota do Maestro.
+  on('agent.offer', ($, e, next) =>
+    e.agent.startsWith('maestro:') && e.agent !== `maestro:${HELPER_TYPE}` ? { isOffered: false } : next(e),
+  ).catch(
     ($, e, next) => next(e),
   )
 
@@ -567,6 +753,7 @@ export const register: Register = on => {
     const arg = e.args.trim()
     if (arg === 'status') return { text: await statusText($) }
     if (arg === 'calibrar') return { text: await calibrate($) }
+    if (arg === 'relatorio' || arg === 'relatório') return { text: await report($) }
     if (arg === 'confirmar') {
       const enabled = !(await read($, confirmA))
       await setConfirm($, enabled)
@@ -589,10 +776,11 @@ export const register: Register = on => {
       ultra: false,
       isOverride: false,
       isolated: (await read($, choiceA)).isolated,
+      helper: s?.helper ?? false,
     }
     await dispatchAgent($, prompt, choice)
     await update($, collapsedA, () => false)
-    return { text: `Agente em paralelo: ${model(choice.model).name} · ${choice.effort}.` }
+    return { text: `Agente em paralelo: ${model(choice.model).name} · ${choice.effort}${choice.helper ? ' com apoio Haiku' : ''}.` }
   })
 
   // Onde o campo é visível (terminal), cada edição atualiza a sugestão.
@@ -617,14 +805,16 @@ export const register: Register = on => {
         $.clock.after(30, () => void launch($, text, stored).catch(() => undefined))
         return { drop: 'Maestro: ajustando o Ultracode para esta mensagem.' }
       }
+      const helper = stored.helper && canHelp(stored.model)
       queueMain({
         text,
         model: stored.model,
         effort: stored.ultra ? 'xhigh' : fitEffort(stored.model, stored.effort),
         ultra: stored.ultra && !needsUltraChange(stored.ultra),
+        helper,
         at: Date.now(),
       })
-      return next(e)
+      return next(helper ? { ...e, text: withNote(e.text, true) } : e)
     }
 
     const held = await read($, heldA)
@@ -642,13 +832,13 @@ export const register: Register = on => {
 
     const fresh = recommend(text)
     const choice: Choice =
-      stored.isOverride || !fresh ? stored : { ...stored, model: fresh.model, effort: fresh.effort, ultra: false }
+      stored.isOverride || !fresh ? stored : { ...stored, model: fresh.model, effort: fresh.effort, ultra: false, helper: fresh.helper }
     const route = resolveRoute(await read($, modeA), await read($, mainBusyA))
     await resetDraft($)
     if (route === 'agent') {
       void dispatchAgent($, text, { ...choice, effort: choice.ultra ? 'xhigh' : choice.effort, ultra: false })
       return {
-        drop: `Maestro: agente ${model(choice.model).name}, esforço ${choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort)}, trabalhando em paralelo.`,
+        drop: `Maestro: agente ${model(choice.model).name}, esforço ${choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort)}${choice.helper && canHelp(choice.model) ? ' com apoio Haiku' : ''}, trabalhando em paralelo.`,
       }
     }
     if (needsUltraChange(choice.ultra)) {
@@ -656,14 +846,16 @@ export const register: Register = on => {
       $.clock.after(30, () => void launch($, text, choice).catch(() => undefined))
       return { drop: 'Maestro: ajustando o Ultracode para esta tarefa.' }
     }
+    const helper = choice.helper && canHelp(choice.model)
     queueMain({
       text,
       model: choice.model,
       effort: choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort),
       ultra: choice.ultra,
+      helper,
       at: Date.now(),
     })
-    return next(e)
+    return next(helper ? { ...e, text: withNote(e.text, true) } : e)
   }).catch(($, e, next) => next(e))
 
   on('turn.start', async ($, e, next) => {
@@ -672,9 +864,11 @@ export const register: Register = on => {
     const isNotice = e.text.trimStart().startsWith('<')
     const p = isNotice ? undefined : takeMain(e.text)
     if (p) {
-      turnChoice.set(e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra })
+      turnChoice.set(e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra, helper: p.helper })
       await update($, lastRunA, () => ({ model: p.model, effort: p.effort, ultra: p.ultra, isLive: true }) as LastRun)
-      $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.ultra ? 'Ultracode' : p.effort}`, { timeoutMs: 3000 })
+      $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.ultra ? 'Ultracode' : p.effort}${p.helper ? ', com apoio Haiku' : ''}`, {
+        timeoutMs: 3000,
+      })
     }
     return next(e)
   })
@@ -685,7 +879,7 @@ export const register: Register = on => {
     const ev = c ? { ...e, model: model(c.model).fullId, effort: c.effort } : e
     if (e.index === 0) {
       try {
-        await registerMainTask($, e.turnId, c ? c.model : family(e.model), c ? c.effort : e.effort, c?.ultra ?? false)
+        await registerMainTask($, e.turnId, c ? c.model : family(e.model), c ? c.effort : e.effort, c?.ultra ?? false, c?.helper ?? false)
       } catch {
         // só observa
       }
@@ -693,13 +887,39 @@ export const register: Register = on => {
     return yield* next(ev)
   })
 
+  // O modelo principal chamou o ajudante do Apoio Haiku: liga o ajudante à tarefa.
+  on('agent.spawn', async ($, e, next) => {
+    if (e.subagentType !== `maestro:${HELPER_TYPE}`) return next(e)
+    const tasks = await read($, tasksA)
+    const parent = e.parentAgentId ? tasks.find(t => t.agentId === e.parentAgentId) : tasks.find(t => t.id === currentMain)
+    const res = await next(e)
+    if (parent && res.agentId) {
+      helperOf.set(res.agentId, parent.id)
+      const act: Action = { id: `h-${res.agentId}`, text: `Haiku: ${clip(e.description || 'apoio', 80)}`, state: 'run' }
+      await patchTask($, parent.id, t => ({
+        ...t,
+        helper: true,
+        helperCalls: (t.helperCalls ?? 0) + 1,
+        helperLive: (t.helperLive ?? 0) + 1,
+        actions: [...t.actions, act].slice(-80),
+      }))
+    }
+    return res
+  }).catch(($, e, next) => next(e))
+
   on('tool.call', async ($, e, next) => {
     const aid = e.agentId
-    const act: Action = { id: e.tool_use_id, text: describeTool(e as unknown as Record<string, unknown>), state: 'run' }
+    const helperParent = aid ? helperOf.get(aid) : undefined
+    const described = describeTool(e as unknown as Record<string, unknown>)
+    const act: Action = { id: e.tool_use_id, text: helperParent ? `Haiku · ${described}` : described, state: 'run' }
     let tracked = false
     try {
       const tasks = await read($, tasksA)
-      const task = aid ? tasks.find(t => t.agentId === aid) : tasks.find(t => t.id === currentMain)
+      const task = helperParent
+        ? tasks.find(t => t.id === helperParent)
+        : aid
+          ? tasks.find(t => t.agentId === aid)
+          : tasks.find(t => t.id === currentMain)
       if (task) {
         tracked = true
         await patchTask($, task.id, t => ({
@@ -709,7 +929,7 @@ export const register: Register = on => {
           tools: t.tools + 1,
           actions: [...t.actions, act].slice(-80),
         }))
-      } else if (aid && tasks.some(t => t.status === 'starting')) {
+      } else if (aid && !helperParent && tasks.some(t => t.status === 'starting')) {
         tracked = true
         early.set(aid, [...(early.get(aid) ?? []), act].slice(-80))
       }
@@ -722,7 +942,7 @@ export const register: Register = on => {
     if (tracked) {
       try {
         const state: Action['state'] = res.deny !== undefined || res.isError ? 'err' : 'ok'
-        if (aid) {
+        if (aid && !helperParent) {
           const buffered = early.get(aid)
           if (buffered) early.set(aid, buffered.map(a => (a.id === act.id ? { ...a, state } : a)))
         }
@@ -738,9 +958,24 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const aid = e.agentId
-    const tokensIn =
-      (e.usage?.input_tokens ?? 0) + (e.usage?.cache_read_input_tokens ?? 0) + (e.usage?.cache_creation_input_tokens ?? 0)
+    // Entrada sem cache (gravação de cache conta como entrada) e leituras de cache à parte.
+    const tokensIn = (e.usage?.input_tokens ?? 0) + (e.usage?.cache_creation_input_tokens ?? 0)
+    const cacheRead = e.usage?.cache_read_input_tokens ?? 0
+    const tokensOut = e.usage?.output_tokens ?? 0
     try {
+      const helperParent = aid ? helperOf.get(aid) : undefined
+      if (aid && helperParent) {
+        helperOf.delete(aid)
+        await patchTask($, helperParent, t => ({
+          ...t,
+          helperIn: (t.helperIn ?? 0) + tokensIn,
+          helperOut: (t.helperOut ?? 0) + tokensOut,
+          helperCache: (t.helperCache ?? 0) + cacheRead,
+          helperLive: Math.max(0, (t.helperLive ?? 1) - 1),
+          actions: t.actions.map(a => (a.id === `h-${aid}` ? { ...a, state: e.reason === 'answer' ? ('ok' as const) : ('err' as const) } : a)),
+        }))
+        return next(e)
+      }
       if (!aid) {
         const c = turnChoice.get(e.turnId)
         turnChoice.delete(e.turnId)
@@ -754,9 +989,12 @@ export const register: Register = on => {
           answer: e.answer || t.answer,
           endedAt: Date.now(),
           tokensIn,
-          tokensOut: e.usage?.output_tokens ?? 0,
+          tokensOut,
+          cacheRead,
+          helperLive: 0,
           error: e.reason === 'error' ? 'Erro de API' : e.reason === 'refusal' ? 'O modelo recusou a tarefa' : undefined,
         }))
+        void finishTask($, id).catch(() => undefined)
         if (currentMain === id) currentMain = null
         if (c) await update($, lastRunA, () => ({ model: c.model, effort: c.effort, ultra: c.ultra, isLive: false }) as LastRun)
         await refreshStatus($)
@@ -773,12 +1011,21 @@ export const register: Register = on => {
           error: e.reason === 'refusal' ? 'O modelo recusou a tarefa' : e.reason === 'error' ? 'Erro de API' : undefined,
           endedAt: Date.now(),
           tokensIn: (t.tokensIn ?? 0) + tokensIn,
-          tokensOut: (t.tokensOut ?? 0) + (e.usage?.output_tokens ?? 0),
+          tokensOut: (t.tokensOut ?? 0) + tokensOut,
+          cacheRead: (t.cacheRead ?? 0) + cacheRead,
+          helperLive: 0,
           actualModel: e.usage?.model ?? t.actualModel,
         }))
         const what = status === 'done' ? 'Agente concluiu' : status === 'stopped' ? 'Agente parado' : 'Agente com erro'
-        $.ui.toast(`${what} (${model(task.model).name}): ${clip(task.title, 60)}`)
         await refreshStatus($)
+        // O aviso espera o resumo da Haiku por alguns segundos; sem ele, vai o título.
+        void (async () => {
+          const summary = await Promise.race([
+            finishTask($, task.id),
+            new Promise<undefined>(resolve => $.clock.after(6000, () => resolve(undefined))),
+          ])
+          $.ui.toast(`${what} (${model(task.model).name}): ${clip(summary ?? task.title, 90)}`)
+        })().catch(() => undefined)
       }
     } catch {
       // só observa
@@ -801,6 +1048,8 @@ export const register: Register = on => {
       const { Box } = $.ui.resolve(e)
       return <Box />
     }
+    // A nota do Apoio Haiku é para o modelo; a linha mostra só o que você escreveu.
+    if (e.props.text.includes(NOTE_MARK)) return next({ ...e, props: { ...e.props, text: stripNote(e.props.text) } })
     return next(e)
   })
 
@@ -856,16 +1105,32 @@ export const register: Register = on => {
     const elapsed = (t: Task) => fmtDur((t.endedAt ?? now) - t.startedAt)
     const EF: Record<Effort, string> = { low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh', max: 'max' }
 
-    // Selo do modelo com o esforço: "Haiku · med".
-    const pill = (id: string, ef: Effort, key: string, isUltra = false): RenderElement => {
+    // Selo do modelo com o esforço: "Haiku · med"; com o Apoio Haiku, "Opus · med | + Haiku".
+    const HAIKU = model('haiku')
+    const pill = (id: string, ef: Effort, key: string, isUltra = false, helper = false): RenderElement => {
       const m = model(id)
       const label = `${m.name.split(' ')[0]} · ${isUltra ? 'ultra' : EF[ef]}`
-      return Svg ? (
-        <Svg key={key} source={modelPill(label, m.color)} alt={`${m.name}, esforço ${ef}`} />
-      ) : (
-        <Text backgroundColor={m.color} color="#ffffff" bold>
-          {` ${label} `}
-        </Text>
+      const withHelper = helper && canHelp(id)
+      const alt = `${m.name}, esforço ${isUltra ? 'Ultracode' : ef}${withHelper ? ', com apoio Haiku' : ''}`
+      if (Svg)
+        return (
+          <Svg
+            key={key}
+            source={withHelper ? modelPillDuo(label, m.color, '+ Haiku', HAIKU.color) : modelPill(label, m.color)}
+            alt={alt}
+          />
+        )
+      return (
+        <Box flexDirection="row">
+          <Text backgroundColor={m.color} color="#ffffff" bold>
+            {` ${label} `}
+          </Text>
+          {withHelper && (
+            <Text backgroundColor={HAIKU.color} color="#ffffff" bold>
+              {' +H '}
+            </Text>
+          )}
+        </Box>
       )
     }
 
@@ -896,26 +1161,33 @@ export const register: Register = on => {
           : 'analisando…'
         : t.error
           ? t.error
-          : t.answer
-            ? t.answer
-            : t.status === 'stopped'
-              ? 'parado'
-              : ''
+          : t.summary
+            ? t.summary
+            : t.answer
+              ? t.answer
+              : t.status === 'stopped'
+                ? 'parado'
+                : ''
+      const withHelper = Boolean(t.helper) && canHelp(t.model)
+      // Na lista, as tarefas encerradas mostram o custo estimado à direita.
+      const cost = fromList && !isLive(t) && (t.tokensOut ?? 0) > 0 ? fmtUsd(costs(t).cost) : ''
+      const extra = (withHelper ? 6 : 0) + (cost ? 8 : 0)
       return (
         <Box key={`t-${t.id}`} flexDirection="row" gap={1} alignItems="center">
           {dot(t)}
-          {pill(t.model, t.effort, `pill-${t.id}`, t.ultra)}
+          {pill(t.model, t.effort, `pill-${t.id}`, t.ultra, withHelper)}
           <Text dimColor>{elapsed(t).padStart(6)}</Text>
           <Button
             key={`v-${t.id}`}
-            label={fit(`${t.kind === 'main' ? 'Conversa · ' : ''}${t.title}`, titleCells)}
+            label={fit(`${t.kind === 'main' ? 'Conversa · ' : ''}${t.title}`, titleCells - Math.ceil(extra / 2))}
             plain
             onPress={() => update($, viewA, () => (fromList ? `${LIST_VIEW}/${t.id}` : t.id))}
           />
           <Text dimColor color={t.error ? 'error' : undefined}>
-            {detail ? fit(`› ${detail}`, detailCells) : ''}
+            {detail ? fit(`› ${detail}`, detailCells - Math.floor(extra / 2)) : ''}
           </Text>
           <Box flexGrow={1} />
+          {cost && <Text dimColor>{cost}</Text>}
           {isLive(t) ? (
             t.kind === 'agent' ? (
               <Button key={`s-${t.id}`} label="Parar" dimColor onPress={() => stopTask($, t)} />
@@ -939,7 +1211,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="row" gap={1} alignItems="center">
           <Text color="claude" bold>◆ Maestro</Text>
-          {pill(choice.model, effort, 'pill-c', ultra)}
+          {pill(choice.model, effort, 'pill-c', ultra, choice.helper)}
           <Text dimColor>{fit(info, cols - 40)}</Text>
           <Box flexGrow={1} />
           <Button key="expand" label="Abrir" onPress={() => update($, collapsedA, () => false)} />
@@ -955,15 +1227,31 @@ export const register: Register = on => {
       const t = focused
       const m = model(t.model)
       const live = isLive(t)
-      const keep = Math.max(2, rowsMax - 8)
+      const withHelper = Boolean(t.helper) && canHelp(t.model)
+      const c = costs(t)
+      const known = (t.tokensOut ?? 0) > 0 || (t.helperOut ?? 0) > 0
+      // Linha de custo e do Apoio Haiku: quanto foi para cada modelo e quanto custaria sem apoio.
+      const calls = t.helperCalls ?? 0
+      const helperText = withHelper
+        ? calls === 0
+          ? live
+            ? 'apoio Haiku ligado, ainda sem chamadas'
+            : 'apoio Haiku ligado, o modelo não delegou nada'
+          : `apoio Haiku: ${calls} ${calls === 1 ? 'chamada' : 'chamadas'}${t.helperLive ? ` (${t.helperLive} em andamento)` : ''}, ${Math.round(c.helperShare * 100)}% dos tokens na Haiku`
+        : ''
+      const costText = known
+        ? `Custo estimado ${fmtUsd(c.cost)}${withHelper && calls > 0 && c.solo > c.cost ? `, sem apoio seria ${fmtUsd(c.solo)}` : ''}`
+        : ''
+      const costLine = [costText, helperText].filter(Boolean).join(' · ')
+      const keep = Math.max(2, rowsMax - 8 - (costLine ? 1 : 0))
       const meta = `${t.kind === 'main' ? 'conversa principal · ' : ''}${elapsed(t)} · ${t.tools} ferramentas${
         t.tokensOut !== undefined ? ` · ${fmtTok(t.tokensIn)} in / ${fmtTok(t.tokensOut)} out` : ''
-      }${t.isolated ? ' · worktree' : ''}`
+      }${t.isolated ? ' · cópia isolada' : ''}`
       return (
         <Box flexDirection="column" paddingX={1}>
           <Box flexDirection="row" gap={1} alignItems="center">
             <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => (inList ? LIST_VIEW : ''))} />
-            {pill(t.model, t.effort, 'pill-d', t.ultra)}
+            {pill(t.model, t.effort, 'pill-d', t.ultra, withHelper)}
             <Text dimColor>{fit(meta, cols - 40)}</Text>
             <Box flexGrow={1} />
             {live && t.kind === 'agent' && <Button key="stop" label="Parar" onPress={() => stopTask($, t)} />}
@@ -978,7 +1266,12 @@ export const register: Register = on => {
             ))}
           </Box>
           {t.error && <Text color="error">{fit(t.error, cols - 2)}</Text>}
-          {t.answer && !live && <Text dimColor>{fit(`Resultado: ${t.answer}`, cols - 2)}</Text>}
+          {t.answer && !live && <Text dimColor>{fit(t.summary ? `Resumo: ${t.summary}` : `Resultado: ${t.answer}`, cols - 2)}</Text>}
+          {costLine && (
+            <Text dimColor color={withHelper && calls > 0 ? HAIKU.color : undefined}>
+              {fit(costLine, cols - 2)}
+            </Text>
+          )}
           {t.kind === 'agent' && t.agentId && Input && (
             <Input
               key={`msg-${t.id}`}
@@ -1042,7 +1335,9 @@ export const register: Register = on => {
     }
     const resetChoice = () =>
       update($, choiceA, c =>
-        suggestion ? { ...c, model: suggestion.model, effort: suggestion.effort, isOverride: false } : { ...c, isOverride: false },
+        suggestion
+        ? { ...c, model: suggestion.model, effort: suggestion.effort, helper: suggestion.helper, ultra: false, isOverride: false }
+        : { ...c, isOverride: false },
       )
 
     const full = rowsMax >= 11 && cols >= 72
@@ -1169,11 +1464,17 @@ export const register: Register = on => {
           : 'aguardando você'
     const heldDest = `→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (Ultracode vira xhigh)' : ''}`
     // Na linha única, o destino só aparece no modo Automático (nos outros, o botão já diz).
-    const heldInfo = mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${heldDest}` : heldState
+    const helperOn = choice.helper && canHelp(choice.model)
+    // Na linha única do desktop, o destino vai curto quando a janela é estreita, e o
+    // apoio vira um "+ Haiku" na cor da Haiku: sobra espaço para o título da tarefa.
+    const shortDest = `→ ${route === 'agent' ? 'em paralelo' : 'aqui'}${ultra && route === 'agent' ? ' (xhigh)' : ''}`
+    const heldInfo =
+      mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${cols >= 105 ? heldDest : shortDest}` : heldState
+    const helperTag = helperOn ? '+ Haiku' : ''
     const HELD_BAR = 8
     const barFilled = Math.round((left / COUNTDOWN) * HELD_BAR)
     // Letras do título: o que sobra da linha, com texto proporcional (cerca de 1,25 por célula); os botões ocupam 23 ou 27.
-    const heldTitleChars = Math.max(12, Math.floor((cols - 2 - 4 - 4 - HELD_BAR - 8 - heldInfo.length / 1.25 - (held && (held.thinking || held.secondsLeft !== null) ? 27 : 23)) * 1.25))
+    const heldTitleChars = Math.max(12, Math.floor((cols - 2 - 4 - 4 - HELD_BAR - 8 - (heldInfo.length + helperTag.length + 2) / 1.25 - (held && (held.thinking || held.secondsLeft !== null) ? 29 : 25)) * 1.25))
 
     return (
       <Box flexDirection="column" paddingX={1}>
@@ -1260,7 +1561,19 @@ export const register: Register = on => {
             />
           </Box>
           <Box flexGrow={1} />
-          {choice.isOverride && suggestion && <Button key="reset" label="↺ Sugestão" dimColor onPress={resetChoice} />}
+          {/* Apoio Haiku: só acima da Haiku; fica à direita, separado dos níveis de esforço */}
+          {canHelp(choice.model) && (
+            <Button
+              key="helper"
+              label={choice.helper ? 'Apoio Haiku ✓' : 'Apoio Haiku'}
+              variant={choice.helper ? 'primary' : undefined}
+              dimColor={!choice.helper}
+              onPress={() => toggleHelper($)}
+            />
+          )}
+          {choice.isOverride && suggestion && (
+            <Button key="reset" label={isDesktop || cols >= 112 ? '↺ Sugestão' : '↺'} dimColor onPress={resetChoice} />
+          )}
           {draft.trim() && !held && (
             <Button key="ai" label={aiBusy ? 'Consultando…' : 'Haiku opina'} dimColor onPress={() => (aiBusy ? undefined : askHaiku($))} />
           )}
@@ -1316,6 +1629,7 @@ export const register: Register = on => {
                   <Text dimColor>{'━'.repeat(HELD_BAR - barFilled)}</Text>
                 </Box>
                 <Text dimColor>{heldInfo}</Text>
+                {helperTag && <Text color={model('haiku').color}>{helperTag}</Text>}
                 <Box flexGrow={1} />
                 <Box flexDirection="row" gap={1}>
                   <Button
@@ -1334,7 +1648,7 @@ export const register: Register = on => {
                   <Text bold>{fit(held.text, cols - 10)}</Text>
                 </Box>
                 <Box flexDirection="row" gap={2} alignItems="center">
-                  {pill(choice.model, effort, 'pill-h', ultra && route !== 'agent')}
+                  {pill(choice.model, effort, 'pill-h', ultra && route !== 'agent', choice.helper)}
                   <Text dimColor>{heldDest}</Text>
                   <Box flexDirection="row">
                     <Text color={sel.color}>{'━'.repeat(left)}</Text>

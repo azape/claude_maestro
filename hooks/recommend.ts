@@ -1,5 +1,5 @@
 import type { Effort, ModelId, Suggestion } from '../types'
-import { MODELS, fitEffort } from './models'
+import { MODELS, canHelp, fitEffort } from './models'
 
 type Rule = { re: RegExp; d: number; why: string }
 
@@ -10,7 +10,8 @@ const RULES: Rule[] = [
   { re: /\b(verifi[cq]|confer[ei]|consult[ae]|existe (algum|alguma)|tem (algum|alguma)|check (if|whether)|is there|look (up|for))/i, d: -4, why: 'Consulta ou verificação' },
   { re: /\b(jira|ticket|issue|confluence|slack|notion|e-?mail|calend[aá]rio|planilha|spreadsheet|drive|crm)\b/i, d: 2, why: 'Várias consultas em ferramentas externas' },
   { re: /\b(resum[aeio]|summari[sz]e|extrai|extract|compar[ae])/i, d: -8, why: 'Leitura e resumo' },
-  { re: /\b(analis[ae]|investig|diagnostic|por que|why|motivo)/i, d: 8, why: 'Exige análise' },
+  { re: /\b(analis[ae]|investig|diagnostic|por que|why|motivo|causa)/i, d: 8, why: 'Exige análise' },
+  { re: /\b(logs?|stack ?traces?|exce[cç](ão|ões)|exceptions?|erros? (\d{3}|5\d\d)|\b5\d\d\b)/i, d: 10, why: 'Diagnóstico a partir de logs e erros' },
   { re: /\b(planej|roadmap|estrat[eé]g|proposta|propose|escopo)/i, d: 12, why: 'Planejamento e decisão' },
   { re: /\b(implementa|implement|cria(r)? |adiciona|add |endpoint|rota|route|componente|component|crud|formul[aá]rio|valida[cç])/i, d: 10, why: 'Implementação de funcionalidade' },
   { re: /\b(corrig|conserta|fix|bug|quebr|broken|falha|n[aã]o funciona)/i, d: 8, why: 'Correção de bug' },
@@ -25,6 +26,24 @@ const RULES: Rule[] = [
   { re: /\b(do zero|from scratch|reescrev|rewrite|sistema inteiro|todo o (projeto|sistema|reposit)|monorepo|v[aá]rios reposit|multiple repos)/i, d: 28, why: 'Escopo amplo, muitos arquivos' },
   { re: /\b(j[aá] tentei|n[aã]o consigo|ningu[eé]m sabe|a fundo|root cause|causa raiz)/i, d: 22, why: 'Problema que resistiu a tentativas' },
 ]
+
+// Pistas de muita leitura antes do raciocínio: é onde o Apoio Haiku compensa, porque
+// a maior parte dos tokens vai para ler, buscar e consultar, não para decidir.
+const VOLUME: RegExp[] = [
+  /\b(logs?|stack ?traces?|hist[oó]rico|commits|pull requests|prs)\b/i,
+  /\b(jira|tickets?|issues|confluence|slack|notion|e-?mails?|planilha|spreadsheet|drive|crm|banco de dados|database|consultas?|queries)\b/i,
+  /\b(investig|analis|diagnostic|levant|mape(ar|ie)|varr|audit|revis|review|pesquis|research)/i,
+  /\b(todos? os|todas? as|o reposit[oó]rio inteiro|monorepo|v[aá]rios (arquivos|servi[cç]os|reposit)|codebase|base de c[oó]digo|documenta[cç])/i,
+  /\b\d+ (servi[cç]os|reposit[oó]rios|arquivos|projetos|apps|m[oó]dulos|tickets)\b/i,
+]
+
+// Liga o apoio quando o modelo é Sonnet ou acima e a tarefa tem pista de volume de
+// leitura (ou cita muitos arquivos). Tarefa focada e pequena não ganha com delegar.
+export function helperFor(id: ModelId, text: string, filesCited = 0): boolean {
+  if (!canHelp(id)) return false
+  const hits = VOLUME.filter(re => re.test(text)).length
+  return hits >= 1 || filesCited >= 5
+}
 
 const PLAN_ONLY = /\b(planej|s[oó] (analis|plane)|apenas (analis|plane)|sem alterar|n[aã]o alter|read-only|somente leitura)/i
 
@@ -110,6 +129,7 @@ export function recommend(text: string): Suggestion | null {
     planOnly: PLAN_ONLY.test(t),
     confidence: hits.length === 0 ? 'baixa' : 'alta',
     source: 'heuristica',
+    helper: helperFor(band.model, t, files.length),
   }
 }
 
@@ -135,7 +155,8 @@ export const AI_PROMPT = (task: string) => `Você escolhe o modelo Claude e o n�
 Modelos: haiku (mecânico: renomear, formatar, explicar, buscar), sonnet (dia a dia: features, bugs comuns, testes, revisão), opus (complexo: arquitetura, refatoração grande, bugs difíceis, segurança), fable (fronteira: escopo enorme, problemas que resistiram).
 Esforços: low, medium, high, xhigh, max. Escolha o menor que resolve bem. Para opus e fable, use no máximo medium: nesses modelos o esforço médio já rende o melhor resultado.
 Considere se a tarefa mexe em código, usa ferramentas externas (Jira, Slack, e-mail) em vários passos, ou é só leitura e resumo.
-Responda SOMENTE com JSON: {"model":"...","effort":"...","reason":"uma frase curta em português"}
+Apoio: com sonnet, opus ou fable, o modelo pode delegar a um ajudante haiku as leituras, buscas, consultas e resumos de volume (muitos arquivos, logs, tickets, documentação, histórico), ficando só com o raciocínio e as edições. Use "apoio": true quando a tarefa exige bastante leitura ou consulta antes de decidir; false quando é focada (poucos arquivos já conhecidos) ou quando o modelo escolhido é haiku.
+Responda SOMENTE com JSON: {"model":"...","effort":"...","apoio":true ou false,"reason":"uma frase curta em português"}
 
 Tarefa:
 ${task.slice(0, 6000)}`
@@ -144,7 +165,7 @@ export function parseAi(text: string, base: Suggestion): Suggestion | null {
   const m = text.match(/\{[\s\S]*\}/)
   if (!m) return null
   try {
-    const j = JSON.parse(m[0]) as { model?: string; effort?: string; reason?: string }
+    const j = JSON.parse(m[0]) as { model?: string; effort?: string; apoio?: unknown; reason?: string }
     const name = String(j.model ?? '').toLowerCase()
     const id = IDS.find(x => name === x || name.includes(x))
     const ef = EFFORTS.find(x => x === String(j.effort ?? '').toLowerCase())
@@ -160,6 +181,8 @@ export function parseAi(text: string, base: Suggestion): Suggestion | null {
       reasons: [j.reason?.slice(0, 160) || 'Opinião do Haiku'],
       confidence: 'alta',
       source: 'haiku',
+      // Sem o campo, vale a heurística para o modelo que a Haiku escolheu.
+      helper: canHelp(id) && (typeof j.apoio === 'boolean' ? j.apoio : helperFor(id, base.reasons.join(' '))),
     }
   } catch {
     return null

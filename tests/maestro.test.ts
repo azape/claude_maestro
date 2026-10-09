@@ -444,14 +444,19 @@ test('/maestro calibrar mostra a tabela com heurística e Haiku', async ($, on) 
     const hard = /monorepo inteiro|backend de pagamentos inteiro/.test(e.prompt)
     const mid = /JWT|RabbitMQ|IDOR|Jenkins/.test(e.prompt)
     const model = hard ? 'fable' : mid ? 'opus' : 'sonnet'
-    return { value: { isAnswered: true as const, text: `{"model":"${model}","effort":"high","reason":"x"}`, usage: USAGE } }
+    const apoio = /RabbitMQ|IDOR|Jenkins|monorepo|backend de pagamentos|Jira|logs/.test(e.prompt.split("Tarefa:").pop() ?? "")
+    return {
+      value: { isAnswered: true as const, text: `{"model":"${model}","effort":"high","apoio":${apoio},"reason":"x"}`, usage: USAGE },
+    }
   })
   await startSession($)
   const r = await $.command.run({ command: 'maestro', args: 'calibrar' })
   expect(r.text).toMatch(/Calibração das sugestões/)
+  expect(r.text).toMatch(/\| opus \+ apoio \| ✓ opus · medium \+ apoio \| ✓ opus · medium \+ apoio \|/)
   expect(r.text).toMatch(/\| opus \| ✓ opus · medium \| ✓ opus · medium \|/)
-  expect(r.text).toMatch(/\| fable \| .* \| ✓ fable · medium \|/)
-  expect(r.text).toMatch(/Haiku acertou 10 de 13/)
+  expect(r.text).toMatch(/\| fable \+ apoio \| .* \| ✓ fable · medium \+ apoio \|/)
+  expect(r.text).toMatch(/Modelo: heurística acertou 13 de 14; Haiku acertou 11 de 14/)
+  expect(r.text).toMatch(/Apoio Haiku: heurística acertou 14 de 14; Haiku acertou 14 de 14/)
 })
 
 test('sugestões automáticas: Opus e Fable ficam em medium; manual continua livre', async ($, on) => {
@@ -557,5 +562,129 @@ test('cópia isolada: aparece quando a próxima tarefa vai em paralelo, com a fr
   await ui.press({ key: 'iso' })
   expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Cópia isolada ✓')
   expect(await ui.find({ type: 'Text', text: 'Edita numa cópia, não na sua pasta.' })).toBeDefined()
+  await ui.unmount()
+})
+
+const RABBIT = 'Investigue por que o consumer RabbitMQ perde mensagens de forma intermitente sob carga; leia os logs dos últimos deploys'
+
+test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o ajudante aparece na tarefa com custo', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('model.complete', ($, e) => {
+    const text = /Resuma em uma frase/.test(e.prompt)
+      ? 'Achou a causa: o ack manual se perde quando o canal reconecta.'
+      : '{"model":"opus","effort":"medium","apoio":true,"reason":"Investigação com muitos logs"}'
+    return { value: { isAnswered: true as const, text, usage: USAGE } }
+  })
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  const models: string[] = []
+  on('turn.step', async function* ($, e) {
+    models.push(e.model)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  const shown: string[] = []
+  on('ui.render', { component: 'UserMessage' }, ($, e) => {
+    shown.push(String((e.props as { text: string }).text))
+    return { type: 'Box', props: {}, children: [] } as never
+  })
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'h1' }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND(12) })
+
+  await $.prompt.submit({ text: RABBIT, origin: SDK, wait: false })
+  await clock.settle()
+  expect((await ui.find({ key: 'helper' }))?.props.label).toBe('Apoio Haiku ✓')
+  expect(await ui.find({ type: 'Text', text: '+ Haiku' })).toBeDefined()
+  await ui.press({ key: 'send-now' })
+  expect(submitted.length).toBe(1)
+  expect(submitted[0]).toContain('[Maestro: apoio Haiku ligado]')
+  expect(submitted[0]).toContain('maestro:apoio')
+
+  // a linha da conversa mostra só o que foi escrito
+  const row = await $.ui.mount({
+    plugin: 'maestro',
+    surface: 'desktop',
+    component: 'UserMessage',
+    props: { text: submitted[0]!, origin: { kind: 'sdk' }, isExpanded: true },
+  } as never)
+  expect(shown[0]).toBe(RABBIT)
+  await row.unmount()
+
+  // o turno da conversa usa Opus e registra a tarefa com o apoio
+  const t = await $.turn.start({ text: submitted[0]!, turnId: 'm1' })
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
+    // consome
+  }
+  expect(models[0]).toBe('claude-opus-5-5')
+
+  // o modelo chama o ajudante: ele aparece dentro da tarefa
+  await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'maestro:apoio' })
+  const pillAlt = async () => (await ui.findAll({ type: 'Svg' })).map(s => String(s.props.alt))
+  expect((await pillAlt()).some(a => /Opus 5\.5, esforço medium, com apoio Haiku/.test(a))).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /Haiku: ler logs do consumer/ })).toBeDefined()
+
+  // o ajudante termina, depois a conversa
+  await $.turn.complete({
+    turnId: 'h-turn',
+    agentId: 'h1',
+    answer: 'achei no consumer.ts',
+    durationMs: 1,
+    isAborted: false,
+    reason: 'answer',
+    usage: { input_tokens: 800000, output_tokens: 20000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+  } as never)
+  await $.turn.complete({
+    turnId: 'm1',
+    answer: 'A causa é o ack manual que se perde quando o canal reconecta; corrigi em consumer.ts e adicionei teste.',
+    durationMs: 1,
+    isAborted: false,
+    reason: 'answer',
+    usage: { input_tokens: 100000, output_tokens: 10000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+  } as never)
+  await clock.settle()
+
+  const main = (await ui.findAll({ type: 'Button' })).find(b => /^Conversa · Investigue/.test(String(b.props.label)))
+  expect(main).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Achou a causa/ })).toBeDefined()
+  await ui.press({ key: String(main?.key) })
+  // Opus: 100k in (0,40) + 10k out (0,20); Haiku: 800k in (0,08) + 20k out (0,01) => 0,69; sem apoio: 900k (3,60) + 30k (0,60) => 4,20
+  expect(await ui.find({ type: 'Text', text: /Custo estimado US\$ 0,69, sem apoio seria US\$ 4,20 · apoio Haiku: 1 chamada, 88% dos tokens na Haiku/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Resumo: Achou a causa/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+
+  const rep = await $.command.run({ command: 'maestro', args: 'relatorio' } as never)
+  expect(rep.text).toMatch(/\| opus \+ apoio \| 1 \| 100% \|/)
+  expect(rep.text).toMatch(/88% na Haiku, economia de US\$ 3,51/)
+  await ui.unmount()
+})
+
+test('Apoio Haiku: some com a Haiku, liga e desliga à mão e acompanha o agente paralelo', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const spawned: string[] = []
+  on('agent.spawn', ($, e) => {
+    spawned.push(e.prompt)
+    return { model: 'claude-opus-5-5', agentId: 'ag1' }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND(12) })
+  await pickCard(ui as never, 'haiku')
+  expect(await ui.find({ key: 'helper' })).toBeUndefined()
+  await pickCard(ui as never, 'opus')
+  expect((await ui.find({ key: 'helper' }))?.props.label).toBe('Apoio Haiku')
+  await ui.press({ key: 'helper' })
+  expect((await ui.find({ key: 'helper' }))?.props.label).toBe('Apoio Haiku ✓')
+  await ui.press({ key: 'mode-agent' })
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  expect(spawned.length).toBe(1)
+  expect(spawned[0]).toContain('maestro:apoio')
+  expect(spawned[0]!.startsWith(REFACTOR)).toBe(true)
   await ui.unmount()
 })

@@ -13,6 +13,8 @@ export type ModelInfo = {
   center: number
   color: string
   note?: string
+  // Preço da API em US$ por milhão de tokens (entrada, saída, leitura de cache).
+  price: { in: number; out: number; cache: number }
 }
 
 // Últimos modelos públicos (out/2026). O alias passado ao Claude Code sempre
@@ -31,6 +33,8 @@ export const MODELS: ModelInfo[] = [
     speed: 4,
     center: 12,
     color: '#2bb5a0',
+    // Até 100 mil tokens de prompt; acima disso, 0,50 / 2,50 / 0,05.
+    price: { in: 0.1, out: 0.5, cache: 0.01 },
   },
   {
     id: 'sonnet',
@@ -44,6 +48,7 @@ export const MODELS: ModelInfo[] = [
     speed: 3,
     center: 42,
     color: '#4c8dff',
+    price: { in: 2, out: 10, cache: 0.1 },
   },
   {
     id: 'opus',
@@ -57,6 +62,7 @@ export const MODELS: ModelInfo[] = [
     speed: 2,
     center: 68,
     color: '#a879ff',
+    price: { in: 4, out: 20, cache: 0.2 },
   },
   {
     id: 'fable',
@@ -71,6 +77,7 @@ export const MODELS: ModelInfo[] = [
     center: 90,
     color: '#f2a33a',
     note: 'exige acesso ao Fable na conta',
+    price: { in: 10, out: 50, cache: 0.25 },
   },
 ]
 
@@ -100,6 +107,23 @@ export function model(id: string): ModelInfo {
 export function family(fullId: string): ModelId | undefined {
   return MODELS.find(m => fullId.toLowerCase().includes(m.id))?.id
 }
+
+// Custo em US$ de um volume de tokens num modelo. A Haiku 5.5 cobra mais caro quando
+// um prompt passa de 100 mil tokens; aqui vale a faixa comum (prompts menores).
+export function costOf(id: string, tokensIn: number, tokensOut: number, cacheRead = 0): number {
+  const p = model(id).price
+  return (tokensIn * p.in + tokensOut * p.out + cacheRead * p.cache) / 1e6
+}
+
+export function fmtUsd(v: number): string {
+  if (v <= 0) return 'US$ 0'
+  if (v < 0.01) return 'menos de US$ 0,01'
+  return `US$ ${v.toFixed(2).replace('.', ',')}`
+}
+
+// O ajudante do Apoio Haiku: o modelo principal o chama pelo nome maestro:apoio.
+export const HELPER_TYPE = 'apoio'
+export const canHelp = (id: string) => id === 'sonnet' || id === 'opus' || id === 'fable'
 
 export function agentType(id: ModelId, effort: Effort, isolated: boolean): string {
   return `${id}-${effort}${isolated ? '-wt' : ''}`

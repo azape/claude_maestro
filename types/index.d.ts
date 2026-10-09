@@ -11,6 +11,8 @@ export type Suggestion = {
   planOnly: boolean
   confidence: 'alta' | 'baixa'
   source: 'heuristica' | 'haiku'
+  // Apoio Haiku: o modelo principal delega leituras, buscas e resumos a um ajudante Haiku.
+  helper: boolean
 }
 
 export type Choice = {
@@ -20,6 +22,8 @@ export type Choice = {
   ultra: boolean
   isOverride: boolean
   isolated: boolean
+  // Apoio Haiku ligado para a próxima tarefa (só vale para Sonnet, Opus e Fable).
+  helper: boolean
 }
 
 export type Action = { id: string; text: string; state: 'run' | 'ok' | 'err' }
@@ -44,9 +48,40 @@ export type Task = {
   actions: Action[]
   answer?: string
   error?: string
+  // Tokens do modelo principal: entrada (sem cache), saída e leituras de cache.
   tokensIn?: number
   tokensOut?: number
+  cacheRead?: number
   actualModel?: string
+  // Apoio Haiku: ligado, chamadas feitas, em andamento e tokens do ajudante.
+  helper?: boolean
+  helperCalls?: number
+  helperLive?: number
+  helperIn?: number
+  helperOut?: number
+  helperCache?: number
+  // Resumo de uma linha do resultado, feito pela Haiku.
+  summary?: string
+}
+
+// Uma tarefa encerrada, guardada para o relatório de custo e acerto.
+export type HistoryEntry = {
+  at: number
+  kind: 'main' | 'agent'
+  model: ModelId | 'other'
+  effort: Effort
+  helper: boolean
+  status: TaskStatus
+  ms: number
+  tokensIn: number
+  tokensOut: number
+  cacheRead: number
+  helperCalls: number
+  helperIn: number
+  helperOut: number
+  helperCache: number
+  cost: number
+  costSolo: number
 }
 
 export type Held = {
