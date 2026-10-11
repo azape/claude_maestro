@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.7.2'
+const VERSION = '0.7.3'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -123,7 +123,8 @@ async function refreshStatus($: $) {
 async function resetDraft($: $) {
   await update($, draftA, () => '')
   await update($, suggestionA, () => null)
-  await update($, choiceA, c => ({ ...c, ultra: false, helper: false, isOverride: false }))
+  // Worktree vale por tarefa: ele muda para onde a tarefa vai, então não fica ligado para a próxima.
+  await update($, choiceA, c => ({ ...c, ultra: false, helper: false, isolated: false, isOverride: false }))
 }
 
 async function setDraft($: $, text: string) {
@@ -225,7 +226,7 @@ async function ensureUltra($: $, want: boolean): Promise<boolean> {
 async function launch($: $, text: string, choice: Choice): Promise<'main' | 'agent'> {
   const mode = await read($, modeA)
   const busy = await read($, mainBusyA)
-  const route = resolveRoute(mode, busy)
+  const route = resolveRoute(mode, busy, choice.isolated)
   const effort: Effort = choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort)
   if (route === 'agent') {
     // Agentes em paralelo não usam fluxos de trabalho: Ultracode vira xhigh.
@@ -909,7 +910,7 @@ export const register: Register = on => {
     const fresh = recommend(text)
     const choice: Choice =
       stored.isOverride || !fresh ? stored : { ...stored, model: fresh.model, effort: fresh.effort, ultra: false, helper: fresh.helper }
-    const route = resolveRoute(await read($, modeA), await read($, mainBusyA))
+    const route = resolveRoute(await read($, modeA), await read($, mainBusyA), choice.isolated)
     await resetDraft($)
     if (route === 'agent') {
       void dispatchAgent($, text, { ...choice, effort: choice.ultra ? 'xhigh' : choice.effort, ultra: false })
@@ -1194,7 +1195,7 @@ export const register: Register = on => {
     const ultra = choice.ultra
     const running = tasks.filter(isLive).length
     const doneCount = tasks.filter(t => t.status === 'done').length
-    const route = resolveRoute(mode, mainBusy)
+    const route = resolveRoute(mode, mainBusy, choice.isolated)
     const destNote = mode === 'auto' && mainBusy && cols >= 105 ? ' (conversa ocupada)' : ''
     const elapsed = (t: Task) => fmtDur((t.endedAt ?? now) - t.startedAt)
     const EF: Record<Effort, string> = { low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh', max: 'max' }
@@ -1357,7 +1358,7 @@ export const register: Register = on => {
       // O custo vai no cabeçalho, junto do tempo e dos tokens: sobra uma linha para a atividade.
       const meta = `${t.kind === 'main' ? 'conversa principal · ' : ''}${elapsed(t)} · ${t.tools} ${t.tools === 1 ? 'ferramenta' : 'ferramentas'}${
         t.tokensOut !== undefined ? ` · ${fmtTok(t.tokensIn)} in / ${fmtTok(t.tokensOut)} out` : ''
-      }${known ? ` · ${fmtUsd(c.cost)}` : ''}${t.isolated ? ' · cópia isolada' : ''}`
+      }${known ? ` · ${fmtUsd(c.cost)}` : ''}${t.isolated ? ' · worktree' : ''}`
 
       // Estado do agente: o que está rodando agora, ou há quanto tempo nada muda.
       const pulse = pulseFor(t, now, m.color)
@@ -1558,7 +1559,7 @@ export const register: Register = on => {
     const modeHint =
       route === 'agent'
         ? choice.isolated
-          ? 'Edita numa cópia, não na sua pasta.'
+          ? 'Em paralelo, numa cópia isolada.'
           : mode === 'auto'
             ? MODE_HINT_BUSY
             : MODE_HINT.agent
@@ -1795,19 +1796,21 @@ export const register: Register = on => {
           <Text dimColor>
             {isDesktop
               ? // texto proporcional: cabem cerca de 1,25 letra por célula
-                clip(modeHint, Math.max(8, Math.floor((cols - 2 - 11 - 39 - (route === 'agent' ? 15 : 0) - 2) * 1.25)))
-              : fit(modeHint, cols - 2 - 9 - 48 - (route === 'agent' ? 18 : 0) - 6)}
+                clip(modeHint, Math.max(8, Math.floor((cols - 2 - 11 - 39 - 12 - 2) * 1.25)))
+              : fit(modeHint, cols - 2 - 9 - 48 - 14 - 6)}
           </Text>
           <Box flexGrow={1} />
-          {route === 'agent' && (
-            <Button
-              key="iso"
-              label={choice.isolated ? 'Cópia isolada ✓' : 'Cópia isolada'}
-              variant={choice.isolated ? 'primary' : undefined}
-              dimColor={!choice.isolated}
-              onPress={() => update($, choiceA, c => ({ ...c, isolated: !c.isolated }))}
-            />
-          )}
+          {/* Worktree: sempre visível; ligado, a tarefa vai como agente paralelo numa cópia do repositório */}
+          <Button
+            key="iso"
+            label={choice.isolated ? 'Worktree ✓' : 'Worktree'}
+            variant={choice.isolated ? 'primary' : undefined}
+            dimColor={!choice.isolated}
+            onPress={() => {
+              void pauseHeld($)
+              return update($, choiceA, c => ({ ...c, isolated: !c.isolated }))
+            }}
+          />
         </Box>
 
         {/* envio em espera: contorno arredondado na cor do modelo e fundo leve no desktop */}

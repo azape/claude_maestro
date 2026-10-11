@@ -34,8 +34,9 @@ export const isPerson = (kind?: string) =>
 // Respostas curtas ("sim", "pode aplicar") seguem na conversa; só tarefas passam pelo Maestro.
 export const isTaskText = (t: string) => t.length >= 25 || t.split(/\s+/).length >= 5
 
-export function resolveRoute(mode: Mode, mainBusy: boolean): 'main' | 'agent' {
-  if (mode === 'agent') return 'agent'
+// Worktree só existe para agente paralelo: ligado, a tarefa vai em paralelo em qualquer modo.
+export function resolveRoute(mode: Mode, mainBusy: boolean, worktree = false): 'main' | 'agent' {
+  if (worktree || mode === 'agent') return 'agent'
   if (mode === 'here') return 'main'
   return mainBusy ? 'agent' : 'main'
 }

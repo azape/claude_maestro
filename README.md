@@ -43,7 +43,7 @@ A linha "Rodar em" define onde a tarefa roda, com uma frase explicando o modo es
 - **Esta conversa**: sempre na conversa principal, com o modelo e o esforço escolhidos só para aquele turno.
 - **Agente paralelo**: sempre um agente em segundo plano, e a conversa fica livre.
 
-**Cópia isolada** aparece quando a próxima tarefa vai para um agente paralelo. Ligada, o agente trabalha numa cópia separada do repositório (um `git worktree`, numa pasta e branch próprios) em vez da sua pasta. Assim dois agentes, ou um agente e você, não sobrescrevem os mesmos arquivos ao mesmo tempo. Se o agente não mudar nada, a cópia é descartada; se mudar, as alterações ficam no branch dela para você revisar e juntar.
+**Worktree** fica sempre à direita do "Rodar em". Ligado, a tarefa vai como agente paralelo numa cópia separada do repositório (um `git worktree`, numa pasta e branch próprios) em vez da sua pasta, em qualquer modo, porque a conversa principal não roda em worktree. Assim dois agentes, ou um agente e você, não sobrescrevem os mesmos arquivos ao mesmo tempo. Se o agente não mudar nada, a cópia é descartada; se mudar, as alterações ficam no branch dela para você revisar e juntar. Vale por tarefa: depois do envio, desliga.
 
 ### Lista de tarefas
 

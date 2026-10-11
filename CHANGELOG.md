@@ -2,6 +2,11 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.3
+
+- **Worktree sempre disponível:** o botão (que volta a se chamar Worktree) aparecia só quando a próxima tarefa já ia para um agente paralelo; com a conversa livre no modo Automático, ele sumia. Agora fica sempre visível. Ligado, a tarefa vai como agente paralelo numa cópia do repositório (git worktree) em qualquer modo, porque a conversa principal não roda em worktree.
+- O Worktree vale por tarefa: depois do envio, desliga, para a próxima não ir em paralelo sem você pedir.
+
 ## 0.7.2
 
 - **Perguntas dos agentes paralelos:** um agente em segundo plano não tem quem responda o diálogo de perguntas, então ele passou a terminar o turno com um parágrafo "Pergunta para você: ..." (o Maestro pede isso na instrução dos agentes e tira deles a ferramenta de diálogo). A barra reconhece a pergunta (também quando o último parágrafo termina em interrogação) e deixa a tarefa como **aguardando você**, em vez de concluída:

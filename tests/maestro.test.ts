@@ -549,20 +549,32 @@ test('Fable escolhido durante a espera roda em Fable, mesmo começando bem depoi
   await ui.unmount()
 })
 
-test('cópia isolada: aparece quando a próxima tarefa vai em paralelo, com a frase explicando', async ($, on) => {
+test('worktree: sempre visível; ligado, a tarefa vai em paralelo numa cópia mesmo com a conversa livre', async ($, on) => {
   engine(on)
-  mock.clock(on)
-  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  const clock = mock.clock(on)
+  const types: string[] = []
+  on('agent.spawn', ($, e) => {
+    types.push(String((e as unknown as Record<string, unknown>).subagent_type))
+    return { model: 'claude-sonnet-5-5', agentId: 'ag1' }
+  })
   await startSession($)
   const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
-  expect(await ui.find({ key: 'iso' })).toBeUndefined()
-  // a conversa fica ocupada: no modo Automático a próxima tarefa vai em paralelo
-  await $.turn.start({ text: JIRA, turnId: 'b1' })
-  expect(await ui.find({ type: 'Text', text: 'Ocupada: a próxima vai em paralelo.' })).toBeDefined()
-  expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Cópia isolada')
+  // conversa livre, modo Automático: o botão já aparece
+  expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Worktree')
+  expect(await ui.find({ type: 'Text', text: 'Livre: aqui. Ocupada: em paralelo.' })).toBeDefined()
   await ui.press({ key: 'iso' })
-  expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Cópia isolada ✓')
-  expect(await ui.find({ type: 'Text', text: 'Edita numa cópia, não na sua pasta.' })).toBeDefined()
+  expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Worktree ✓')
+  expect(await ui.find({ type: 'Text', text: 'Em paralelo, numa cópia isolada.' })).toBeDefined()
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  // na espera, o destino já mostra que vai em paralelo
+  expect(await ui.find({ type: 'Text', text: /agente paralelo/ })).toBeDefined()
+  await ui.press({ key: 'send-now' })
+  await clock.settle()
+  expect(types.length).toBe(1)
+  expect(types[0]).toMatch(/^maestro:\w+-\w+-wt$/)
+  // vale por tarefa: a próxima volta sem worktree
+  expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Worktree')
   await ui.unmount()
 })
 
