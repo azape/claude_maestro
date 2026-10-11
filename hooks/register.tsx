@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.7.3'
+const VERSION = '0.7.4'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -110,7 +110,7 @@ async function refreshStatus($: $) {
   const agents = tasks.filter(t => t.kind === 'agent' && isLive(t)).length
   const main = tasks.find(t => t.id === currentMain)
   const last = await read($, lastRunA)
-  const label = (id: string, ef: string, ultra?: boolean) => `${model(id).name}, esforço ${ultra ? 'Ultracode' : ef}`
+  const label = (id: string, ef: string, ultra?: boolean) => `${model(id).name}, esforço ${ef}${ultra ? ' com Ultracode' : ''}`
   const parts: string[] = []
   if (main) parts.push(`Respondendo com ${label(main.model, main.effort, main.ultra)}`)
   else if (last) parts.push(`Última resposta com ${label(last.model, last.effort, last.ultra)}`)
@@ -203,13 +203,16 @@ async function ensureUltra($: $, want: boolean): Promise<boolean> {
   try {
     const r = await $.command.run({ command: 'effort', args: want ? 'ultracode' : 'ultracode off' })
     const text = r.text ?? ''
-    if (want && /needs|not available|unavailable|valid options|indispon/i.test(text)) {
+    if (want && /needs|not available|isn't available|unavailable|valid options|indispon/i.test(text)) {
       sessionUltra = false
+      const onModel = text.match(/isn't available on ([^.]+)\./i)?.[1]
       $.ui.toast(
         /workflow/i.test(text)
-          ? 'Ultracode indisponível: ative "dynamic workflows" em /config. A tarefa segue em xhigh.'
-          : 'O Ultracode não ligou nesta sessão. A tarefa segue em xhigh.',
-        { timeoutMs: 6000 },
+          ? 'Ultracode indisponível: ative "dynamic workflows" em /config. A tarefa segue sem Ultracode, no esforço escolhido.'
+          : onModel
+            ? `O Ultracode não está disponível para ${onModel} (modelo da sessão). A tarefa segue sem Ultracode, no esforço escolhido.`
+            : 'O Ultracode não ligou nesta sessão. A tarefa segue sem Ultracode, no esforço escolhido.',
+        { timeoutMs: 8000 },
       )
       return false
     }
@@ -217,9 +220,16 @@ async function ensureUltra($: $, want: boolean): Promise<boolean> {
     return true
   } catch {
     hideOutputs = Math.max(0, hideOutputs - 1)
-    if (want) $.ui.toast('Não consegui ligar o Ultracode daqui. A tarefa segue em xhigh.', { timeoutMs: 6000 })
+    if (want) $.ui.toast('Não consegui ligar o Ultracode daqui. A tarefa segue sem Ultracode, no esforço escolhido.', { timeoutMs: 8000 })
     return false
   }
+}
+
+function ultraSkippedToast($: $, choice: Choice, effort: Effort) {
+  $.ui.toast(
+    `Ultracode só roda na conversa principal. O agente paralelo segue com ${model(choice.model).name}, esforço ${effort}, sem Ultracode.`,
+    { timeoutMs: 8000 },
+  )
 }
 
 // Envia de verdade: na conversa (se livre) ou como agente paralelo, conforme o modo.
@@ -227,9 +237,11 @@ async function launch($: $, text: string, choice: Choice): Promise<'main' | 'age
   const mode = await read($, modeA)
   const busy = await read($, mainBusyA)
   const route = resolveRoute(mode, busy, choice.isolated)
-  const effort: Effort = choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort)
+  // O Ultracode não mexe no esforço: liga os fluxos de trabalho e o esforço fica o escolhido.
+  const effort: Effort = fitEffort(choice.model, choice.effort)
   if (route === 'agent') {
-    // Agentes em paralelo não usam fluxos de trabalho: Ultracode vira xhigh.
+    // Ultracode é da conversa principal; um agente paralelo roda só com o esforço escolhido.
+    if (choice.ultra) ultraSkippedToast($, choice, effort)
     await dispatchAgent($, text, { ...choice, effort, ultra: false })
     return 'agent'
   }
@@ -886,7 +898,7 @@ export const register: Register = on => {
       queueMain({
         text,
         model: stored.model,
-        effort: stored.ultra ? 'xhigh' : fitEffort(stored.model, stored.effort),
+        effort: fitEffort(stored.model, stored.effort),
         ultra: stored.ultra && !needsUltraChange(stored.ultra),
         helper,
         at: Date.now(),
@@ -913,9 +925,10 @@ export const register: Register = on => {
     const route = resolveRoute(await read($, modeA), await read($, mainBusyA), choice.isolated)
     await resetDraft($)
     if (route === 'agent') {
-      void dispatchAgent($, text, { ...choice, effort: choice.ultra ? 'xhigh' : choice.effort, ultra: false })
+      if (choice.ultra) ultraSkippedToast($, choice, fitEffort(choice.model, choice.effort))
+      void dispatchAgent($, text, { ...choice, ultra: false })
       return {
-        drop: `Maestro: agente ${model(choice.model).name}, esforço ${choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort)}${choice.helper && canHelp(choice.model) ? ' com apoio Haiku' : ''}, trabalhando em paralelo.`,
+        drop: `Maestro: agente ${model(choice.model).name}, esforço ${fitEffort(choice.model, choice.effort)}${choice.helper && canHelp(choice.model) ? ' com apoio Haiku' : ''}, trabalhando em paralelo.`,
       }
     }
     if (needsUltraChange(choice.ultra)) {
@@ -927,7 +940,7 @@ export const register: Register = on => {
     queueMain({
       text,
       model: choice.model,
-      effort: choice.ultra ? 'xhigh' : fitEffort(choice.model, choice.effort),
+      effort: fitEffort(choice.model, choice.effort),
       ultra: choice.ultra,
       helper,
       at: Date.now(),
@@ -943,7 +956,7 @@ export const register: Register = on => {
     if (p) {
       turnChoice.set(e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra, helper: p.helper })
       await update($, lastRunA, () => ({ model: p.model, effort: p.effort, ultra: p.ultra, isLive: true }) as LastRun)
-      $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.ultra ? 'Ultracode' : p.effort}${p.helper ? ', com apoio Haiku' : ''}`, {
+      $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.effort}${p.ultra ? ' com Ultracode' : ''}${p.helper ? ', com apoio Haiku' : ''}`, {
         timeoutMs: 3000,
       })
     }
@@ -1204,9 +1217,9 @@ export const register: Register = on => {
     const HAIKU = model('haiku')
     const pill = (id: string, ef: Effort, key: string, isUltra = false, helper = false): RenderElement => {
       const m = model(id)
-      const label = `${m.name.split(' ')[0]} · ${isUltra ? 'ultra' : EF[ef]}`
+      const label = `${m.name.split(' ')[0]} · ${EF[ef]}${isUltra ? ' + ultra' : ''}`
       const withHelper = helper && canHelp(id)
-      const alt = `${m.name}, esforço ${isUltra ? 'Ultracode' : ef}${withHelper ? ', com apoio Haiku' : ''}`
+      const alt = `${m.name}, esforço ${ef}${isUltra ? ' com Ultracode' : ''}${withHelper ? ', com apoio Haiku' : ''}`
       if (Svg)
         return (
           <Svg
@@ -1531,11 +1544,13 @@ export const register: Register = on => {
     // ── Barra completa ──────────────────────────────────────────────────
     const pickEffort = (ef: Effort) => {
       void pauseHeld($)
-      return update($, choiceA, c => ({ ...c, effort: ef, ultra: false, isOverride: true }))
+      // Trocar o nível não desliga o Ultracode: ele vale em qualquer esforço.
+      return update($, choiceA, c => ({ ...c, effort: ef, isOverride: true }))
     }
     const pickUltra = () => {
       void pauseHeld($)
-      return update($, choiceA, c => ({ ...c, effort: 'xhigh' as Effort, ultra: true, isOverride: true }))
+      // Liga ou desliga os fluxos de trabalho; o esforço escolhido continua o mesmo.
+      return update($, choiceA, c => ({ ...c, ultra: !c.ultra, isOverride: true }))
     }
     const resetChoice = () =>
       update($, choiceA, c =>
@@ -1666,12 +1681,12 @@ export const register: Register = on => {
         : held.secondsLeft !== null
           ? `envia em ${held.secondsLeft}s`
           : 'aguardando você'
-    const heldDest = `→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (Ultracode vira xhigh)' : ''}`
+    const heldDest = `→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (sem Ultracode em paralelo)' : ''}`
     // Na linha única, o destino só aparece no modo Automático (nos outros, o botão já diz).
     const helperOn = choice.helper && canHelp(choice.model)
     // Na linha única do desktop, o destino vai curto quando a janela é estreita, e o
     // apoio vira um "+ Haiku" na cor da Haiku: sobra espaço para o título da tarefa.
-    const shortDest = `→ ${route === 'agent' ? 'em paralelo' : 'aqui'}${ultra && route === 'agent' ? ' (xhigh)' : ''}`
+    const shortDest = `→ ${route === 'agent' ? 'em paralelo' : 'aqui'}${ultra && route === 'agent' ? ' (sem Ultracode)' : ''}`
     const heldInfo =
       mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${cols >= 105 ? heldDest : shortDest}` : heldState
     const helperTag = helperOn ? '+ Haiku' : ''
@@ -1745,20 +1760,20 @@ export const register: Register = on => {
           <Box width={9}>
             <Text dimColor>Esforço</Text>
           </Box>
-          {Svg && <Svg key="meter" source={effortMeter(ultra ? 'max' : effort, sel.color)} alt={`Esforço ${ultra ? 'Ultracode' : effort}`} />}
+          {Svg && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}${ultra ? ' com Ultracode' : ''}`} />}
           <Box flexDirection="row" gap={1} alignItems="center">
             {sel.efforts.map(ef => (
               <Button
                 key={`e-${ef}`}
                 label={ef}
-                variant={!ultra && effort === ef ? 'primary' : undefined}
-                dimColor={ultra || effort !== ef}
+                variant={effort === ef ? 'primary' : undefined}
+                dimColor={effort !== ef}
                 onPress={() => pickEffort(ef)}
               />
             ))}
             <Button
               key="e-ultracode"
-              label="Ultracode"
+              label={ultra ? 'Ultracode ✓' : 'Ultracode'}
               variant={ultra ? 'primary' : undefined}
               dimColor={!ultra}
               onPress={pickUltra}

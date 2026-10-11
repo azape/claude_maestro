@@ -2,6 +2,12 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.4
+
+- **Correção: Ultracode rodava em xhigh.** O Maestro tratava o Ultracode como "xhigh com fluxos de trabalho" e trocava o esforço da tarefa para xhigh. No Claude Code o Ultracode não mexe no esforço ("Effort stays"): ele só liga os fluxos de trabalho. Agora o Ultracode é ligado junto com o nível escolhido (Fable em high com Ultracode roda em high), o botão marca ✓ e trocar o nível não o desliga. O selo mostra "Fable · high + ultra".
+- **Agente paralelo com Ultracode:** antes virava xhigh em silêncio. Agora roda no esforço escolhido, sem Ultracode, com um aviso dizendo que o Ultracode só roda na conversa principal. Isso vale também para o Worktree, que manda a tarefa para um agente paralelo.
+- **Ultracode indisponível para o modelo da sessão:** a resposta "isn't available on <modelo>" do `/effort` passa a ser reconhecida, com um aviso que nomeia o modelo.
+
 ## 0.7.3
 
 - **Worktree sempre disponível:** o botão (que volta a se chamar Worktree) aparecia só quando a próxima tarefa já ia para um agente paralelo; com a conversa livre no modo Automático, ele sumia. Agora fica sempre visível. Ligado, a tarefa vai como agente paralelo numa cópia do repositório (git worktree) em qualquer modo, porque a conversa principal não roda em worktree.

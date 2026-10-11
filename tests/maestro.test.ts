@@ -269,7 +269,7 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
   await ui.unmount()
 })
 
-test('todos os modelos oferecem os cinco níveis e o Ultracode como sexto degrau', async ($, on) => {
+test('todos os modelos oferecem os cinco níveis e o Ultracode, que vale junto com qualquer nível', async ($, on) => {
   engine(on)
   mock.clock(on)
   await startSession($)
@@ -281,9 +281,13 @@ test('todos os modelos oferecem os cinco níveis e o Ultracode como sexto degrau
       for (const ef of ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode']) expect(await ui.find({ key: `e-${ef}` })).toBeDefined()
     }
     await ui.press({ key: 'e-ultracode' })
-    expect((await ui.find({ key: 'e-ultracode' }))?.props.variant).toBe('primary')
-    expect((await ui.find({ key: 'e-xhigh' }))?.props.variant).toBeUndefined()
+    expect((await ui.find({ key: 'e-ultracode' }))?.props.label).toBe('Ultracode ✓')
+    // o nível escolhido continua marcado, e trocar de nível mantém o Ultracode
+    expect((await ui.find({ key: 'e-medium' }))?.props.variant).toBe('primary')
     await ui.press({ key: 'e-high' })
+    expect((await ui.find({ key: 'e-ultracode' }))?.props.variant).toBe('primary')
+    expect((await ui.find({ key: 'e-high' }))?.props.variant).toBe('primary')
+    await ui.press({ key: 'e-ultracode' })
     expect((await ui.find({ key: 'e-ultracode' }))?.props.variant).toBeUndefined()
     await ui.unmount()
   }
@@ -318,6 +322,7 @@ test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as l
   // 1ª tarefa com Ultracode: nada roda antes de enviar
   await run(REFACTOR, 'u1')
   await pickCard(ui as never, 'opus')
+  await ui.press({ key: 'e-high' })
   await ui.press({ key: 'e-ultracode' })
   expect(commands).toEqual([])
   await ui.press({ key: 'send-now' })
@@ -326,7 +331,8 @@ test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as l
   for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
     // consome o stream
   }
-  expect(steps[0]).toBe('claude-opus-5-5/xhigh')
+  // o Ultracode não troca o esforço: roda no nível escolhido, com os fluxos de trabalho ligados
+  expect(steps[0]).toBe('claude-opus-5-5/high')
   await $.turn.complete({ turnId: t1.turnId, answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
 
   // as linhas do /effort que o Maestro disparou ficam fora da conversa
@@ -355,7 +361,7 @@ test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as l
   await ui.unmount()
 })
 
-test('Ultracode indisponível: a tarefa segue em xhigh, sem travar', async ($, on) => {
+test('Ultracode indisponível: a tarefa segue no esforço escolhido, sem travar', async ($, on) => {
   engine(on)
   const clock = mock.clock(on)
   on('command.run', () => ({ text: 'Ultracode needs dynamic workflows enabled (see /config).' }))
@@ -382,7 +388,7 @@ test('Ultracode indisponível: a tarefa segue em xhigh, sem travar', async ($, o
   for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
     // consome o stream
   }
-  expect(steps[0]).toMatch(/\/xhigh$/)
+  expect(steps[0]).toMatch(/\/medium$/)
   await ui.unmount()
 })
 
@@ -770,4 +776,24 @@ test('agente que pergunta: a pergunta é reconhecida e a tarefa fica aguardando 
     isolated: false, status: 'waiting' as const, startedAt: 0, tools: 0, actions: [], question: 'Qual banco uso?',
   }
   expect(pulseFor(t, 1000, '#a879ff')).toEqual({ text: 'Aguardando sua resposta: Qual banco uso?', color: 'warning' })
+})
+
+test('Ultracode em agente paralelo: avisa que não se aplica e mantém o esforço escolhido', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const types: string[] = []
+  on('agent.spawn', ($, e) => {
+    types.push(String((e as unknown as Record<string, unknown>).subagent_type))
+    return { model: 'claude-fable-5-1', agentId: 'ag1' }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await pickCard(ui as never, 'fable')
+  await ui.press({ key: 'e-high' })
+  await ui.press({ key: 'e-ultracode' })
+  await ui.press({ key: 'iso' })
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  expect(types).toEqual(['maestro:fable-high-wt'])
+  await ui.unmount()
 })
