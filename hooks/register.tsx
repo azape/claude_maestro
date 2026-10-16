@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.7.4'
+const VERSION = '0.7.5'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -98,6 +98,13 @@ let detailTab: 'activity' | 'output' = 'activity'
 let outBack = 0
 let detailOf = ''
 let lastBand: { surface: string; maxRows: number; cols: number; at: number } | null = null
+
+// Últimos envios e o que o Maestro fez com cada um, para o /maestro status.
+const submitLog: { at: number; kind: string; text: string; what: string }[] = []
+function logSubmit(kind: string | undefined, text: string, what: string) {
+  submitLog.push({ at: Date.now(), kind: kind ?? 'sem origem', text: text.slice(0, 50), what })
+  while (submitLog.length > 8) submitLog.shift()
+}
 
 // ── Ações ────────────────────────────────────────────────────────────────
 
@@ -675,6 +682,11 @@ async function statusText($: $): Promise<string> {
     `campo de mensagem observável: ${observedDraft ? 'sim' : 'ainda não (no app desktop o campo é do app; a sugestão vem ao enviar)'}`,
     `modo: ${await read($, modeA)} · confirmar antes de enviar: ${(await read($, confirmA)) ? 'sim' : 'não'} · conversa ocupada: ${(await read($, mainBusyA)) ? 'sim' : 'não'}`,
     `tarefas: ${tasks.length} (${tasks.filter(isLive).length} em andamento) · ajudantes Haiku em andamento: ${helperOf.size}`,
+    '',
+    'últimos envios (origem, o que o Maestro fez):',
+    ...(submitLog.length
+      ? submitLog.map(l => `- ${new Date(l.at).toLocaleTimeString('pt-BR')} · ${l.kind} · ${l.what} · "${l.text}${l.text.length >= 50 ? '…' : ''}"`)
+      : ['- nenhum envio desde que o mod carregou']),
   ].join('\n')
 }
 
@@ -881,13 +893,33 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     const text = e.text.trim()
-    if (!isPerson(e.origin?.kind) || !text || text.startsWith('/')) return next(e)
+    const kind = e.origin?.kind
+    if (!isPerson(kind, e.isMeta) || !text || text.startsWith('/') || e.command || text.startsWith('<')) {
+      logSubmit(kind, text, e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `origem ${kind}${e.isMeta ? ' (aviso interno)' : ''}` : 'aviso')
+      return next(e)
+    }
     const stored = await read($, choiceA)
     const hasAttachments = (e.attachments?.length ?? 0) > 0
 
-    // Respostas curtas e mensagens com anexo seguem na conversa sem contenção. Com o
-    // modelo escolhido à mão na barra, a escolha vale para elas também.
+    // Mensagem com anexo não pode ser segurada: o Maestro reenvia só o texto, e o anexo
+    // se perderia. Segue na hora, já com o modelo e o esforço sugeridos (ou os escolhidos).
+    if (hasAttachments && isTaskText(text) && !stored.isOverride) {
+      const s = recommend(text)
+      const pick: Choice = s ? { ...stored, model: s.model, effort: s.effort, ultra: false, helper: s.helper } : stored
+      await resetDraft($)
+      const helper = pick.helper && canHelp(pick.model)
+      queueMain({ text, model: pick.model, effort: fitEffort(pick.model, pick.effort), ultra: false, helper, at: Date.now() })
+      logSubmit(kind, text, `anexo: direto com ${model(pick.model).name} ${fitEffort(pick.model, pick.effort)}`)
+      $.ui.toast(`Mensagem com anexo segue direto, com ${model(pick.model).name}, esforço ${fitEffort(pick.model, pick.effort)} (a sugestão).`, {
+        timeoutMs: 5000,
+      })
+      return next(helper ? { ...e, text: withNote(e.text, true) } : e)
+    }
+
+    // Respostas curtas seguem na conversa sem contenção. Com o modelo escolhido à mão na
+    // barra, a escolha vale para elas (e para mensagens com anexo) também.
     if (!isTaskText(text) || hasAttachments) {
+      logSubmit(kind, text, stored.isOverride ? 'curta ou com anexo, com a escolha manual' : 'curta')
       if (!stored.isOverride) return next(e)
       await resetDraft($)
       if (needsUltraChange(stored.ultra) && !hasAttachments) {
@@ -909,10 +941,26 @@ export const register: Register = on => {
     const held = await read($, heldA)
     if (held) await fireHeld($, held.id)
 
-    const seen = await read($, suggestionA)
-    const sawLive = seen !== null && (await read($, draftA)).trim() === text
-    const gate =
-      (await read($, confirmA)) && !(await read($, collapsedA)) && !stored.isOverride && !sawLive && (await hasBand($))
+    // Antes, uma sugestão vista enquanto você digitava contava como confirmação e o envio
+    // passava direto. Com o app desktop expondo o campo de mensagem, isso deixava tarefas
+    // passarem sem contenção: agora só uma escolha manual na barra dispensa a contagem.
+    const confirmOn = await read($, confirmA)
+    const collapsed = await read($, collapsedA)
+    const band = confirmOn && !collapsed && !stored.isOverride ? await hasBand($) : false
+    const gate = confirmOn && !collapsed && !stored.isOverride && band
+    logSubmit(
+      kind,
+      text,
+      gate
+        ? 'contida para confirmar'
+        : stored.isOverride
+          ? 'direto: escolha manual na barra'
+          : !confirmOn
+            ? 'direto: confirmação desligada'
+            : collapsed
+              ? 'direto: barra recolhida'
+              : 'direto: nenhuma barra na tela',
+    )
 
     if (gate) {
       await holdTask($, text)

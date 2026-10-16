@@ -2,6 +2,16 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.5
+
+Ajustes para o Claude Code 2.1.299 a 2.1.302.
+
+- **Correção: tarefas passando sem contenção.** Uma sugestão vista enquanto você digitava contava como confirmação, e o envio seguia direto. Com o campo de mensagem do app desktop agora visível ao mod em algumas situações, isso fazia tarefas cruzarem sem a contagem. Agora só uma escolha manual na barra (modelo, esforço, Ultracode, Apoio Haiku) dispensa a contagem.
+- **Correção: mensagens de origem não atestada.** O Claude Code marca como `unclassified` o que chega por um canal que ele não consegue atestar, como um socket local do mesmo usuário. Essas mensagens passavam direto; agora são tratadas como suas, exceto os avisos internos do motor.
+- **Comandos e skills ignorados de propósito:** a partir do 2.1.299 o `prompt.submit` também chega para comandos de barra e skills, marcados como `command`; o Maestro deixa esses passarem como antes, agora pela marca e não só pela barra inicial.
+- **Mensagens com anexo:** continuam sem a contagem (o reenvio perderia o anexo), mas agora seguem com o modelo e o esforço sugeridos, com um aviso, em vez de usar o modelo da sessão.
+- **Diagnóstico:** `/maestro status` lista os últimos 8 envios, a origem de cada um e o que o Maestro fez (contida, direto por escolha manual, curta, com anexo, comando, origem de outra fonte).
+
 ## 0.7.4
 
 - **Correção: Ultracode rodava em xhigh.** O Maestro tratava o Ultracode como "xhigh com fluxos de trabalho" e trocava o esforço da tarefa para xhigh. No Claude Code o Ultracode não mexe no esforço ("Effort stays"): ele só liga os fluxos de trabalho. Agora o Ultracode é ligado junto com o nível escolhido (Fable em high com Ultracode roda em high), o botão marca ✓ e trocar o nível não o desliga. O selo mostra "Fable · high + ultra".

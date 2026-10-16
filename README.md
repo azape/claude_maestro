@@ -10,9 +10,9 @@ A barra aparece sozinha ao abrir a sessão. Escreva a tarefa no campo de mensage
 2. **Contagem de 15 segundos**: se você não fizer nada, a tarefa segue com o modelo e o esforço sugeridos. Mexer em modelo ou esforço pausa a contagem e o botão vira "Enviar". "Cancelar" descarta.
 3. Se você já escolheu modelo e esforço na barra antes de enviar, o envio é direto, sem contagem.
 
-Respostas curtas ("sim, pode aplicar") e mensagens com anexo não passam pela contagem: seguem direto na conversa, no modelo da sessão. Se você escolheu modelo ou esforço à mão na barra, a escolha vale para a próxima mensagem, mesmo curta. A escolha acompanha a mensagem mesmo que ela espere na fila atrás de outra tarefa. Em modo sem tela (`claude -p`, scripts, orquestradores) o Maestro nunca segura o envio.
+Respostas curtas ("sim, pode aplicar") não passam pela contagem: seguem direto na conversa, no modelo da sessão. Mensagens com anexo também não são seguradas (o anexo se perderia no reenvio), mas seguem já com o modelo e o esforço sugeridos, e um aviso diz quais. Se você escolheu modelo ou esforço à mão na barra, a escolha vale para a próxima mensagem, mesmo curta. A escolha acompanha a mensagem mesmo que ela espere na fila atrás de outra tarefa. Em modo sem tela (`claude -p`, scripts, orquestradores) o Maestro nunca segura o envio.
 
-No terminal, onde o campo de mensagem é visível ao mod, a sugestão também aparece enquanto você digita. No app desktop o campo é do app, então a sugestão vem ao enviar.
+Onde o campo de mensagem é visível ao mod, a sugestão também aparece enquanto você digita; mesmo assim o envio passa pela contagem, a menos que você tenha escolhido algo à mão na barra. `/maestro status` lista os últimos envios, de onde vieram e o que o Maestro fez com cada um, para entender por que uma mensagem passou direto.
 
 ### Modelos e esforço
 

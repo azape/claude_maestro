@@ -28,8 +28,11 @@ export function fmtTok(n?: number): string {
 export const isLive = (t: Task) => t.status === 'running' || t.status === 'starting'
 
 // Quem envia: a pessoa no terminal, no app desktop (SDK) ou pelo Remote Control (bridge).
-export const isPerson = (kind?: string) =>
-  kind === undefined || kind === 'composer' || kind === 'sdk' || kind === 'bridge'
+// Mensagens da pessoa: do campo (composer), do app ou SDK (sdk), do celular (bridge) e,
+// desde as versões recentes do Claude Code, as que chegam por um canal que o motor não
+// consegue atestar (unclassified), quando não são avisos internos (isMeta).
+export const isPerson = (kind?: string, isMeta?: boolean) =>
+  kind === undefined || kind === 'composer' || kind === 'sdk' || kind === 'bridge' || (kind === 'unclassified' && !isMeta)
 
 // Respostas curtas ("sim", "pode aplicar") seguem na conversa; só tarefas passam pelo Maestro.
 export const isTaskText = (t: string) => t.length >= 25 || t.split(/\s+/).length >= 5

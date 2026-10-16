@@ -797,3 +797,51 @@ test('Ultracode em agente paralelo: avisa que não se aplica e mantém o esforç
   expect(types).toEqual(['maestro:fable-high-wt'])
   await ui.unmount()
 })
+
+test('contenção nas versões novas: rascunho visto, origem não atestada e anexo não passam sem o Maestro', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  const steps: string[] = []
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+
+  // o campo de mensagem foi lido enquanto a pessoa digitava: mesmo assim, segura
+  await $.prompt.edit({ text: REFACTOR, cursor: REFACTOR.length } as never).catch(() => undefined)
+  const r1 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r1.drop).toMatch(/Maestro/)
+  await ui.press({ key: 'cancel' })
+
+  // origem que o motor não atesta (canal local do app): também segura
+  const r2 = await $.prompt.submit({ text: REFACTOR, origin: { kind: 'unclassified' }, wait: false } as never)
+  expect(r2.drop).toMatch(/Maestro/)
+  await ui.press({ key: 'cancel' })
+  // aviso interno sem origem segue como veio
+  const r3 = await $.prompt.submit({ text: 'aviso interno do motor sobre a sessão atual', origin: { kind: 'unclassified' }, isMeta: true, wait: false } as never)
+  expect(r3.drop).toBeUndefined()
+
+  // com anexo: não segura (o anexo se perderia), mas aplica a sugestão
+  const r4 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false, attachments: [{ type: 'image', mediaType: 'image/png' }] } as never)
+  expect(r4.drop).toBeUndefined()
+  const t = await $.turn.start({ text: REFACTOR, turnId: 'att' })
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })) {
+    // consome
+  }
+  expect(steps[0]).toMatch(/^claude-(opus|fable)-/)
+
+  const st = await $.command.run({ command: 'maestro', args: 'status' } as never)
+  expect(st.text).toMatch(/contida para confirmar/)
+  expect(st.text).toMatch(/anexo: direto com/)
+  await clock.settle()
+  await ui.unmount()
+})
