@@ -2,6 +2,11 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.6
+
+- Validado com o Claude Code 2.1.302 (a versão mais nova, que acompanha as atualizações recentes do app desktop): a interface de mods é idêntica à da 2.1.301, o mod carrega e os 25 testes passam.
+- `/maestro status` passa a mostrar a versão do Claude Code em uso, para conferir de cara qual motor o app está rodando.
+
 ## 0.7.5
 
 Ajustes para o Claude Code 2.1.299 a 2.1.302.

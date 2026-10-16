@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.7.5'
+const VERSION = '0.7.6'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -673,8 +673,14 @@ async function statusText($: $): Promise<string> {
   }
   const tasks = await read($, tasksA)
   const b = lastBand
+  let engine = 'desconhecida'
+  try {
+    engine = (await $.session.version()).version
+  } catch {
+    // versão indisponível
+  }
   return [
-    `Maestro ${VERSION}`,
+    `Maestro ${VERSION} · Claude Code ${engine}`,
     `superfície: ${surfaces}`,
     b
       ? `barra: ${bandRenders} desenhos, último em ${b.surface} com ${b.maxRows} linhas e ${b.cols} colunas`
