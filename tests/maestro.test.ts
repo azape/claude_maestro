@@ -462,8 +462,8 @@ test('/maestro calibrar mostra a tabela com heurística e Haiku', async ($, on) 
   expect(r.text).toMatch(/\| opus \+ apoio \| ✓ opus · medium \+ apoio \| ✓ opus · medium \+ apoio \|/)
   expect(r.text).toMatch(/\| opus \| ✓ opus · medium \| ✓ opus · medium \|/)
   expect(r.text).toMatch(/\| fable \+ apoio \| .* \| ✓ fable · medium \+ apoio \|/)
-  expect(r.text).toMatch(/Modelo: heurística acertou 13 de 14; Haiku acertou 11 de 14/)
-  expect(r.text).toMatch(/Apoio Haiku: heurística acertou 14 de 14; Haiku acertou 14 de 14/)
+  expect(r.text).toMatch(/Modelo: heurística acertou 16 de 17; Haiku acertou 14 de 17/)
+  expect(r.text).toMatch(/Apoio Haiku: heurística acertou 17 de 17; Haiku acertou 17 de 17/)
 })
 
 test('sugestões automáticas: Opus e Fable ficam em medium; manual continua livre', async ($, on) => {
@@ -844,4 +844,16 @@ test('contenção nas versões novas: rascunho visto, origem não atestada e ane
   expect(st.text).toMatch(/anexo: direto com/)
   await clock.settle()
   await ui.unmount()
+})
+
+test('sugestão olha o pedido principal: passos de acabamento no fim não rebaixam a tarefa', async () => {
+  const main = 'Implemente o endpoint de exportação de relatórios de vendas com filtros por período e loja, validação dos campos e paginação.'
+  const withTail = `${main}\n\nDepois, liste os arquivos alterados e me explique em um resumo curto o que mudou.`
+  expect(recommend(withTail)!.model).toBe(recommend(main)!.model)
+  expect(recommend(withTail)!.model).toBe('sonnet')
+  // "login" não é log, "email" de um campo não é ferramenta externa
+  const az = recommend('Coloque o mascote na tela de login: no campo de email ele se mexe normalmente, no de senha ele fecha os olhos.')!
+  expect(az.reasons.join(' ')).not.toMatch(/logs|ferramentas externas/)
+  // pedido curto e mecânico continua na Haiku
+  expect(recommend("Corrija o typo 'recieve' no README")!.model).toBe('haiku')
 })

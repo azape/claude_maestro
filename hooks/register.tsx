@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.7.6'
+const VERSION = '0.7.7'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -300,17 +300,20 @@ async function refineHeld($: $, id: string, text: string, base: Suggestion | nul
         prompt: AI_PROMPT(text),
         effort: 'low',
         maxTokens: 300,
-        timeoutMs: 9000,
+        timeoutMs: 15000,
       })
       const s = r.isAnswered ? parseAi(r.text, base) : null
       const cur = await read($, heldA)
       if (s && cur && cur.id === id) {
         await update($, suggestionA, () => s)
         await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false, helper: s.helper }))
+      } else if (cur && cur.id === id) {
+        // Sem a Haiku vale a heurística, que é mais grosseira: avisa para você conferir.
+        $.ui.toast('A Haiku não respondeu a tempo; vale a sugestão local. Confira o modelo antes de enviar.', { timeoutMs: 6000 })
       }
     }
   } catch {
-    // sem o Haiku, vale a sugestão local
+    $.ui.toast('A Haiku não respondeu; vale a sugestão local. Confira o modelo antes de enviar.', { timeoutMs: 6000 })
   }
   await update($, heldA, h =>
     h && h.id === id ? { ...h, thinking: false, secondsLeft: h.paused ? null : COUNTDOWN } : h,

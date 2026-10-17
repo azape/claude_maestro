@@ -5,13 +5,14 @@ type Rule = { re: RegExp; d: number; why: string }
 
 // Pistas em português e inglês. d > 0 puxa para modelos mais fortes.
 const RULES: Rule[] = [
-  { re: /\b(typo|erro de digita|renome|rename|formata|prettier|lint|coment[aá]ri|docstring|readme|mensagem de commit|commit message|changelog|traduz|translate|bump)/i, d: -22, why: 'Tarefa mecânica e localizada' },
+  { re: /\b(typo|erro de digita|renome|rename|formatar|formate|formatação|prettier|lint|coment[aá]ri|docstring|readme|mensagem de commit|commit message|changelog|traduz|translate|bump)/i, d: -22, why: 'Tarefa mecânica e localizada' },
   { re: /\b(explica|explain|o que (faz|é)|what does|resum|summari[sz]|lista(r)? |list the|onde fica|where is|encontr|find )/i, d: -14, why: 'Leitura ou busca, sem mudança complexa' },
   { re: /\b(verifi[cq]|confer[ei]|consult[ae]|existe (algum|alguma)|tem (algum|alguma)|check (if|whether)|is there|look (up|for))/i, d: -4, why: 'Consulta ou verificação' },
-  { re: /\b(jira|ticket|issue|confluence|slack|notion|e-?mail|calend[aá]rio|planilha|spreadsheet|drive|crm)\b/i, d: 2, why: 'Várias consultas em ferramentas externas' },
+  { re: /\b(jira|tickets?|issues?|confluence|slack|notion|calend[aá]rio|planilha|spreadsheet|drive|crm)\b/i, d: 2, why: 'Várias consultas em ferramentas externas' },
   { re: /\b(resum[aeio]|summari[sz]e|extrai|extract|compar[ae])/i, d: -8, why: 'Leitura e resumo' },
   { re: /\b(analis[ae]|investig|diagnostic|por que|why|motivo|causa)/i, d: 8, why: 'Exige análise' },
-  { re: /\b(logs?|stack ?traces?|exce[cç](ão|ões)|exceptions?|erros? (\d{3}|5\d\d)|\b5\d\d\b)/i, d: 10, why: 'Diagnóstico a partir de logs e erros' },
+  { re: /\b(logs?|stack ?traces?|exce[cç](ão|ões)|exceptions?|erros? (\d{3}|5\d\d)|5\d\d)\b/i, d: 10, why: 'Diagnóstico a partir de logs e erros' },
+  { re: /\b(layout|responsiv\w*|anima[cç](ão|ões)|animad[oa]s?|animar|interface|tela|telas|front-?end|mobile|css|ux|mascote)\b/i, d: 10, why: 'Interface e comportamento visual' },
   { re: /\b(planej|roadmap|estrat[eé]g|proposta|propose|escopo)/i, d: 12, why: 'Planejamento e decisão' },
   { re: /\b(implementa|implement|cria(r)? |adiciona|add |endpoint|rota|route|componente|component|crud|formul[aá]rio|valida[cç])/i, d: 10, why: 'Implementação de funcionalidade' },
   { re: /\b(corrig|conserta|fix|bug|quebr|broken|falha|n[aã]o funciona)/i, d: 8, why: 'Correção de bug' },
@@ -31,7 +32,7 @@ const RULES: Rule[] = [
 // a maior parte dos tokens vai para ler, buscar e consultar, não para decidir.
 const VOLUME: RegExp[] = [
   /\b(logs?|stack ?traces?|hist[oó]rico|commits|pull requests|prs)\b/i,
-  /\b(jira|tickets?|issues|confluence|slack|notion|e-?mails?|planilha|spreadsheet|drive|crm|banco de dados|database|consultas?|queries)\b/i,
+  /\b(jira|tickets?|issues|confluence|slack|notion|planilha|spreadsheet|drive|crm|banco de dados|database|consultas?|queries)\b/i,
   /\b(investig|analis|diagnostic|levant|mape(ar|ie)|varr|audit|revis|review|pesquis|research)/i,
   /\b(todos? os|todas? as|o reposit[oó]rio inteiro|monorepo|v[aá]rios (arquivos|servi[cç]os|reposit)|codebase|base de c[oó]digo|documenta[cç])/i,
   /\b\d+ (servi[cç]os|reposit[oó]rios|arquivos|projetos|apps|m[oó]dulos|tickets)\b/i,
@@ -78,7 +79,12 @@ export function recommend(text: string): Suggestion | null {
 
   let score = BASE
   const hits: { d: number; why: string }[] = []
+  // O pedido principal é a primeira frase. Pistas que puxam para baixo (listar, resumir,
+  // verificar, explicar) só contam quando estão nele: um "depois liste os arquivos e
+  // resuma" no fim não transforma uma implementação em tarefa de Haiku.
+  const main = (t.split(/\n\s*\n/)[0] ?? t).split(/(?<=[.!?])\s+/)[0] ?? t
   for (const r of RULES) {
+    if (r.d < 0 && !r.re.test(main)) continue
     if (r.re.test(t)) {
       score += r.d
       hits.push({ d: r.d, why: r.why })
@@ -155,11 +161,12 @@ export const AI_PROMPT = (task: string) => `Você escolhe o modelo Claude e o n�
 Modelos: haiku (mecânico: renomear, formatar, explicar, buscar), sonnet (dia a dia: features, bugs comuns, testes, revisão), opus (complexo: arquitetura, refatoração grande, bugs difíceis, segurança), fable (fronteira: escopo enorme, problemas que resistiram).
 Esforços: low, medium, high, xhigh, max. Escolha o menor que resolve bem. Para opus e fable, use no máximo medium: nesses modelos o esforço médio já rende o melhor resultado.
 Considere se a tarefa mexe em código, usa ferramentas externas (Jira, Slack, e-mail) em vários passos, ou é só leitura e resumo.
+Avalie a tarefa inteira, não a última frase: escolha pelo passo mais difícil do pedido principal. Passos de acabamento no fim (listar arquivos, resumir o que mudou, conferir testes, "tenha cuidado com X") não reduzem a complexidade da tarefa.
 Apoio: com sonnet, opus ou fable, o modelo pode delegar a um ajudante haiku as leituras, buscas, consultas e resumos de volume (muitos arquivos, logs, tickets, documentação, histórico), ficando só com o raciocínio e as edições. Use "apoio": true quando a tarefa exige bastante leitura ou consulta antes de decidir; false quando é focada (poucos arquivos já conhecidos) ou quando o modelo escolhido é haiku.
 Responda SOMENTE com JSON: {"model":"...","effort":"...","apoio":true ou false,"reason":"uma frase curta em português"}
 
 Tarefa:
-${task.slice(0, 6000)}`
+${task.length > 10000 ? `${task.slice(0, 8000)}\n[...]\n${task.slice(-2000)}` : task}`
 
 export function parseAi(text: string, base: Suggestion): Suggestion | null {
   const m = text.match(/\{[\s\S]*\}/)

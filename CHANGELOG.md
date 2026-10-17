@@ -2,6 +2,14 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.7
+
+- **Correção: passos de acabamento rebaixavam a tarefa na sugestão local.** A heurística somava pistas do texto inteiro, inclusive as que puxam para baixo (listar, resumir, explicar, verificar, encontrar). Um "depois liste os arquivos e faça um resumo" no fim tirava até 22 pontos e mandava uma implementação para a Haiku. Agora essas pistas só contam quando estão no pedido principal (a primeira frase); as que puxam para cima continuam valendo em qualquer parte.
+- **Correção: falsos positivos na heurística.** "login" era lido como "logs" (Diagnóstico a partir de logs), o campo "email" como ferramenta externa (e como motivo para o Apoio Haiku), e "formatada" como tarefa de formatação.
+- **Nova pista:** interface e comportamento visual (layout, responsividade, animação, tela, mobile) puxa para Sonnet.
+- **Haiku:** o pedido diz para avaliar a tarefa inteira e escolher pelo passo mais difícil, sem se guiar pelas instruções de acabamento do fim; tarefas acima de 10 mil caracteres vão com o começo e o fim. O tempo para ela responder subiu de 9 para 15 segundos, e quando ela não responde um aviso diz que valeu a sugestão local.
+- **Calibração:** três tarefas novas com passos de acabamento no fim (endpoint com resumo, bug com verificação, mascote na tela de login).
+
 ## 0.7.6
 
 - Validado com o Claude Code 2.1.302 (a versão mais nova, que acompanha as atualizações recentes do app desktop): a interface de mods é idêntica à da 2.1.301, o mod carrega e os 25 testes passam.
