@@ -416,10 +416,46 @@ test('modo sem tela (claude -p, scripts): nunca segura o envio', async ($, on) =
     seen.push(e.text)
     return { text: e.text }
   })
-  await startSession($)
+  // claude -p: sem superfície e sem pessoa no prompt
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: false })
   const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   expect(r.drop).toBeUndefined()
   expect(seen).toEqual([REFACTOR])
+})
+
+test('primeira mensagem de uma sessão nova: segura mesmo antes de a tela aparecer, e o reenvio do app é descartado', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  on('session.surfaces', () => ({ value: [] }))
+  const seen: string[] = []
+  on('prompt.submit', ($, e) => {
+    seen.push(e.text)
+    return { text: e.text }
+  })
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  // sessão interativa cuja tela ainda não conectou: nada desenhado, nenhuma superfície listada
+  await $.session.start({ cwd: '/tmp', surface: 'desktop', isInteractive: true })
+  const r1 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r1.drop).toMatch(/Maestro/)
+  expect(seen).toEqual([])
+  // o app reenvia a mesma mensagem enquanto ela está na barra: descartada, sem segunda análise
+  const r2 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r2.drop).toMatch(/já está na barra/)
+  // a contagem termina e o Maestro envia uma vez só
+  await clock.settle()
+  await clock.advance(16000)
+  expect(seen).toEqual([REFACTOR])
+  // um reenvio logo depois também é descartado
+  const r3 = await $.prompt.submit({ text: REFACTOR, origin: { kind: 'unclassified' }, wait: false } as never)
+  expect(r3.drop).toMatch(/acabou de ser enviada/)
+  expect(seen).toEqual([REFACTOR])
+  // uma mensagem diferente segue o fluxo normal
+  const r4 = await $.prompt.submit({ text: JIRA, origin: SDK, wait: false })
+  expect(r4.drop).toMatch(/escolhendo o modelo/)
+  const st = await $.command.run({ command: 'maestro', args: 'status' } as never)
+  expect(st.text).toMatch(/tela conhecida \(o Maestro pode segurar envios\): sim/)
+  expect(st.text).toMatch(/repetida: já está na barra/)
+  expect(st.text).toMatch(/repetida: enviada há pouco/)
 })
 
 test('as barras de aderência acompanham a escolha do Haiku, inclusive Opus e Fable', async () => {

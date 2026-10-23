@@ -2,6 +2,14 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.8
+
+Ajustes para o Claude Code 2.1.303 a 2.1.309 (a interface de mods não mudou; mudou o jeito de o app entregar mensagens).
+
+- **Correção: a primeira mensagem de uma sessão nova passava sem contenção.** O Maestro só segurava um envio se a barra já tivesse sido desenhada ou se uma tela aparecesse em até 1,5 segundo. Numa sessão nova o app manda a primeira mensagem enquanto a tela ainda está conectando, e o envio seguia no modelo da sessão. Agora basta a sessão ser interativa (ou a tela ter conectado em algum momento) para o Maestro segurar; `claude -p` e scripts continuam sem contenção.
+- **Correção: a mesma mensagem era analisada duas vezes.** O Maestro segura uma mensagem recusando a entrada dela e reenviando depois com o modelo escolhido. O app passou a reenviar mensagens que a sessão não aceitou, e essa cópia caía na contenção de novo. Agora uma mensagem igual à que está na barra, ou igual a uma enviada nos últimos 2 minutos, é descartada com um aviso, em vez de ser analisada de novo.
+- `/maestro status` mostra se o Maestro pode segurar envios nesta sessão e guarda os últimos 30 envios com origem, se chegou durante um turno ou pela fila, e o que foi feito com cada um.
+
 ## 0.7.7
 
 - **Correção: passos de acabamento rebaixavam a tarefa na sugestão local.** A heurística somava pistas do texto inteiro, inclusive as que puxam para baixo (listar, resumir, explicar, verificar, encontrar). Um "depois liste os arquivos e faça um resumo" no fim tirava até 22 pontos e mandava uma implementação para a Haiku. Agora essas pistas só contam quando estão no pedido principal (a primeira frase); as que puxam para cima continuam valendo em qualquer parte.

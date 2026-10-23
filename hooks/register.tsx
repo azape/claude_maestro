@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.7.7'
+const VERSION = '0.7.8'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -58,6 +58,21 @@ const stripNote = (text: string) => {
   return i >= 0 ? text.slice(0, i).trimEnd() : text
 }
 
+// Mensagens que o Maestro acabou de enviar (ou está segurando): um reenvio igual, que o
+// app faz quando acha que a mensagem se perdeu, é descartado em vez de analisado de novo.
+const recentLaunches: { key: string; at: number }[] = []
+const DUP_WINDOW = 2 * 60 * 1000
+function rememberLaunch(text: string) {
+  const cutoff = Date.now() - DUP_WINDOW
+  while (recentLaunches.length && recentLaunches[0]!.at < cutoff) recentLaunches.shift()
+  recentLaunches.push({ key: norm(text), at: Date.now() })
+}
+const isRecentLaunch = (text: string) => {
+  const k = norm(text)
+  const cutoff = Date.now() - DUP_WINDOW
+  return recentLaunches.some(l => l.key === k && l.at >= cutoff)
+}
+
 // Estado que só vive enquanto o módulo está carregado.
 type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
 // Escolhas à espera do turno da conversa, na ordem de envio. Casadas pelo texto da
@@ -89,6 +104,9 @@ const early = new Map<string, Action[]>()
 let currentMain: string | null = null
 let observedDraft = false
 let bandRenders = 0
+// Alguma tela já se mostrou nesta sessão (REPL, app desktop conectado, barra desenhada).
+// Em modo sem tela (claude -p, SDK sem app) continua false e o Maestro nunca segura.
+let uiKnown = false
 const LIST_VIEW = '__list'
 // Página atual da lista de tarefas (0 = mais recentes).
 let listPage = 0
@@ -101,9 +119,9 @@ let lastBand: { surface: string; maxRows: number; cols: number; at: number } | n
 
 // Últimos envios e o que o Maestro fez com cada um, para o /maestro status.
 const submitLog: { at: number; kind: string; text: string; what: string }[] = []
-function logSubmit(kind: string | undefined, text: string, what: string) {
-  submitLog.push({ at: Date.now(), kind: kind ?? 'sem origem', text: text.slice(0, 50), what })
-  while (submitLog.length > 8) submitLog.shift()
+function logSubmit(kind: string | undefined, text: string, what: string, extra = '') {
+  submitLog.push({ at: Date.now(), kind: `${kind ?? 'sem origem'}${extra}`, text: text.slice(0, 50), what })
+  while (submitLog.length > 30) submitLog.shift()
 }
 
 // ── Ações ────────────────────────────────────────────────────────────────
@@ -149,6 +167,7 @@ async function setDraft($: $, text: string) {
 }
 
 async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void> {
+  rememberLaunch(prompt)
   const effort = fitEffort(choice.model, choice.effort)
   const helper = choice.helper && canHelp(choice.model)
   const task: Task = {
@@ -256,7 +275,9 @@ async function launch($: $, text: string, choice: Choice): Promise<'main' | 'age
   const helper = choice.helper && canHelp(choice.model)
   const pending: Pending = { text, model: choice.model, effort, ultra: choice.ultra && ultraOn, helper, at: Date.now() }
   queueMain(pending)
+  rememberLaunch(text)
   try {
+    // O motor não passa este reenvio pelo hook do próprio Maestro: ele entra direto.
     await $.prompt.submit({ text: withNote(text, helper), asUser: true })
   } catch (err) {
     const i = pendingMain.indexOf(pending)
@@ -458,7 +479,7 @@ async function setConfirm($: $, enabled: boolean) {
 // scripts, orquestradores) não há superfície: segurar travaria o envio para sempre.
 // No app desktop o cliente pode estar conectando: espera até 1,5 s por ele.
 async function hasBand($: $): Promise<boolean> {
-  if (bandRenders > 0) return true
+  if (bandRenders > 0 || uiKnown) return true
   try {
     for (let i = 0; i < 15; i++) {
       const s = await $.session.surfaces()
@@ -689,6 +710,7 @@ async function statusText($: $): Promise<string> {
       ? `barra: ${bandRenders} desenhos, último em ${b.surface} com ${b.maxRows} linhas e ${b.cols} colunas`
       : 'barra: nenhum desenho ainda (se isto persistir, o app não pediu a barra ao mod)',
     `campo de mensagem observável: ${observedDraft ? 'sim' : 'ainda não (no app desktop o campo é do app; a sugestão vem ao enviar)'}`,
+    `tela conhecida (o Maestro pode segurar envios): ${uiKnown || bandRenders > 0 ? 'sim' : 'não'}`,
     `modo: ${await read($, modeA)} · confirmar antes de enviar: ${(await read($, confirmA)) ? 'sim' : 'não'} · conversa ocupada: ${(await read($, mainBusyA)) ? 'sim' : 'não'}`,
     `tarefas: ${tasks.length} (${tasks.filter(isLive).length} em andamento) · ajudantes Haiku em andamento: ${helperOf.size}`,
     '',
@@ -703,6 +725,7 @@ async function statusText($: $): Promise<string> {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    if (e.isInteractive || e.surface === 'terminal' || e.surface === 'desktop') uiKnown = true
     await $.command.register({
       name: 'maestro',
       description: 'Recolhe ou abre a barra; "status" mostra o diagnóstico, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto',
@@ -847,6 +870,7 @@ export const register: Register = on => {
 
   // Quando o app (ou outro cliente) se conecta, a barra é pedida de novo.
   on('session.attach', ($, e, next) => {
+    uiKnown = true
     for (const ms of [200, 1500]) $.clock.after(ms, () => $.ui.invalidate('ui.render'))
     return next(e)
   })
@@ -901,11 +925,22 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('prompt.submit', async ($, e, next) => {
-    const text = e.text.trim()
     const kind = e.origin?.kind
+    const extra = `${e.turnId ? ' · durante um turno' : ''}${e.wait ? ' · na fila' : ''}${e.isMeta ? ' · interno' : ''}`
+    const text = e.text.trim()
     if (!isPerson(kind, e.isMeta) || !text || text.startsWith('/') || e.command || text.startsWith('<')) {
-      logSubmit(kind, text, e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `origem ${kind}${e.isMeta ? ' (aviso interno)' : ''}` : 'aviso')
+      logSubmit(kind, text, e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `outra origem (${kind})` : 'aviso', extra)
       return next(e)
+    }
+    // O app reenviou uma mensagem que o Maestro já está segurando ou acabou de enviar.
+    const heldNow = await read($, heldA)
+    if (heldNow && norm(heldNow.text) === norm(text)) {
+      logSubmit(kind, text, 'repetida: já está na barra, descartada', extra)
+      return { drop: 'Maestro: esta mensagem já está na barra, aguardando sua confirmação.' }
+    }
+    if (isTaskText(text) && isRecentLaunch(text)) {
+      logSubmit(kind, text, 'repetida: enviada há pouco, descartada', extra)
+      return { drop: 'Maestro: esta mensagem acabou de ser enviada; o reenvio foi ignorado. Para mandar de novo, mude o texto.' }
     }
     const stored = await read($, choiceA)
     const hasAttachments = (e.attachments?.length ?? 0) > 0
@@ -918,7 +953,7 @@ export const register: Register = on => {
       await resetDraft($)
       const helper = pick.helper && canHelp(pick.model)
       queueMain({ text, model: pick.model, effort: fitEffort(pick.model, pick.effort), ultra: false, helper, at: Date.now() })
-      logSubmit(kind, text, `anexo: direto com ${model(pick.model).name} ${fitEffort(pick.model, pick.effort)}`)
+      logSubmit(kind, text, `anexo: direto com ${model(pick.model).name} ${fitEffort(pick.model, pick.effort)}`, extra)
       $.ui.toast(`Mensagem com anexo segue direto, com ${model(pick.model).name}, esforço ${fitEffort(pick.model, pick.effort)} (a sugestão).`, {
         timeoutMs: 5000,
       })
@@ -928,7 +963,7 @@ export const register: Register = on => {
     // Respostas curtas seguem na conversa sem contenção. Com o modelo escolhido à mão na
     // barra, a escolha vale para elas (e para mensagens com anexo) também.
     if (!isTaskText(text) || hasAttachments) {
-      logSubmit(kind, text, stored.isOverride ? 'curta ou com anexo, com a escolha manual' : 'curta')
+      logSubmit(kind, text, stored.isOverride ? 'curta ou com anexo, com a escolha manual' : 'curta', extra)
       if (!stored.isOverride) return next(e)
       await resetDraft($)
       if (needsUltraChange(stored.ultra) && !hasAttachments) {
@@ -969,6 +1004,7 @@ export const register: Register = on => {
             : collapsed
               ? 'direto: barra recolhida'
               : 'direto: nenhuma barra na tela',
+      extra,
     )
 
     if (gate) {
