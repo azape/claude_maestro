@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resol
 
 type $ = EngineInterface
 
-const VERSION = '0.7.8'
+const VERSION = '0.7.9'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -104,6 +104,13 @@ const early = new Map<string, Action[]>()
 let currentMain: string | null = null
 let observedDraft = false
 let bandRenders = 0
+// A mensagem segurada que a barra já desenhou (id) e desde quando ela está segurada.
+// A contagem só começa depois que você consegue ver a barra com a mensagem: numa
+// sessão nova, a barra aparece segundos depois do envio, enquanto o mod carrega.
+let heldShown: string | null = null
+let heldSince = 0
+// Sem barra nenhuma por este tempo, a tarefa segue com a sugestão, para não ficar presa.
+const HELD_BLIND_MS = 90 * 1000
 // Alguma tela já se mostrou nesta sessão (REPL, app desktop conectado, barra desenhada).
 // Em modo sem tela (claude -p, SDK sem app) continua false e o Maestro nunca segura.
 let uiKnown = false
@@ -336,14 +343,16 @@ async function refineHeld($: $, id: string, text: string, base: Suggestion | nul
   } catch {
     $.ui.toast('A Haiku não respondeu; vale a sugestão local. Confira o modelo antes de enviar.', { timeoutMs: 6000 })
   }
+  // A contagem começa quando a barra mostra a mensagem (ver o relógio da barra).
   await update($, heldA, h =>
-    h && h.id === id ? { ...h, thinking: false, secondsLeft: h.paused ? null : COUNTDOWN } : h,
+    h && h.id === id ? { ...h, thinking: false, secondsLeft: h.paused ? null : heldShown === id ? COUNTDOWN : null } : h,
   )
 }
 
 async function holdTask($: $, text: string) {
   const base = recommend(text)
   const id = uid()
+  heldSince = await $.clock.now()
   await update($, heldA, () => ({ id, text, thinking: true, paused: false, secondsLeft: null }))
   await update($, draftA, () => text)
   await update($, suggestionA, () => base)
@@ -477,13 +486,16 @@ async function setConfirm($: $, enabled: boolean) {
 
 // Só segura o envio onde existe barra para confirmar. Em modo sem tela (claude -p,
 // scripts, orquestradores) não há superfície: segurar travaria o envio para sempre.
-// No app desktop o cliente pode estar conectando: espera até 1,5 s por ele.
+// No app desktop o cliente pode estar conectando: espera até 3 s por ele.
 async function hasBand($: $): Promise<boolean> {
   if (bandRenders > 0 || uiKnown) return true
   try {
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 30; i++) {
       const s = await $.session.surfaces()
-      if (s.includes('terminal') || s.includes('desktop')) return true
+      if (s.includes('terminal') || s.includes('desktop')) {
+        uiKnown = true
+        return true
+      }
       await $.clock.sleep(100)
     }
     return false
@@ -794,8 +806,16 @@ export const register: Register = on => {
         const tasks = await read($, tasksA)
         if (tasks.some(isLive)) await update($, nowA, () => Date.now())
         const h = await read($, heldA)
-        if (h && !h.thinking && !h.paused && h.secondsLeft !== null) {
-          if (h.secondsLeft <= 1) await fireHeld($, h.id)
+        if (h && !h.thinking && !h.paused) {
+          if (h.secondsLeft === null) {
+            // Ainda sem contagem: começa quando a barra desenhou a mensagem; sem barra por
+            // muito tempo (tela que nunca conectou), envia com a sugestão para não travar.
+            if (heldShown === h.id) await update($, heldA, x => (x && x.id === h.id ? { ...x, secondsLeft: COUNTDOWN } : x))
+            else if ((await $.clock.now()) - heldSince > HELD_BLIND_MS) {
+              await fireHeld($, h.id)
+              $.ui.toast('A barra do Maestro não apareceu; a tarefa seguiu com o modelo sugerido.', { timeoutMs: 8000 })
+            }
+          } else if (h.secondsLeft <= 1) await fireHeld($, h.id)
           else await update($, heldA, x => (x && x.id === h.id ? { ...x, secondsLeft: h.secondsLeft! - 1 } : x))
         }
       })().catch(() => undefined)
@@ -1766,6 +1786,15 @@ export const register: Register = on => {
     const gapTasks = held && spare >= 5 ? 1 : 0
     const latest = showLatest ? ordered[0] : undefined
 
+    // A barra está desenhando a mensagem segurada: a partir daqui a contagem pode começar.
+    // Em sessão nova, a barra demora a aparecer; só agora você consegue mexer nela.
+    if (held) {
+      if (heldShown !== held.id) {
+        heldShown = held.id
+        if (!held.thinking && !held.paused && held.secondsLeft === null)
+          $.clock.after(50, () => void update($, heldA, h => (h && h.id === held.id && h.secondsLeft === null && !h.paused ? { ...h, secondsLeft: COUNTDOWN } : h)))
+      }
+    } else heldShown = null
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
     const heldState = !held
       ? ''
@@ -1773,7 +1802,9 @@ export const register: Register = on => {
         ? 'consultando o Haiku…'
         : held.secondsLeft !== null
           ? `envia em ${held.secondsLeft}s`
-          : 'aguardando você'
+          : held.paused
+            ? 'aguardando você'
+            : `envia em ${COUNTDOWN}s`
     const heldDest = `→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (sem Ultracode em paralelo)' : ''}`
     // Na linha única, o destino só aparece no modo Automático (nos outros, o botão já diz).
     const helperOn = choice.helper && canHelp(choice.model)

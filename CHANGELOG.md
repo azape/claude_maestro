@@ -2,6 +2,12 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.9
+
+- **Correção: na primeira mensagem de uma sessão nova, a contagem corria sem você ver a barra.** Numa sessão nova a mensagem é digitada no app antes de a sessão existir; o Maestro a segurava e começava os 15 segundos assim que a Haiku respondia, enquanto o mod ainda carregava e a tela conectava. A barra aparecia com a contagem no fim, ou já enviada, e a tarefa seguia com o modelo sugerido sem tempo de ajuste. Agora a contagem só começa depois que a barra desenhou a mensagem na tela; até lá a mensagem fica segurada sem contar.
+- **Tela que nunca aparece:** se a barra não aparecer em 90 segundos, a tarefa segue com o modelo sugerido e um aviso explica, para a mensagem não ficar presa.
+- A espera pela tela ao segurar o primeiro envio subiu de 1,5 para 3 segundos.
+
 ## 0.7.8
 
 Ajustes para o Claude Code 2.1.303 a 2.1.309 (a interface de mods não mudou; mudou o jeito de o app entregar mensagens).

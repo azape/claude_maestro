@@ -441,10 +441,25 @@ test('primeira mensagem de uma sessão nova: segura mesmo antes de a tela aparec
   // o app reenvia a mesma mensagem enquanto ela está na barra: descartada, sem segunda análise
   const r2 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   expect(r2.drop).toMatch(/já está na barra/)
-  // a contagem termina e o Maestro envia uma vez só
+  // sem barra na tela, a contagem não corre: 40 s depois a mensagem continua segurada
   await clock.settle()
-  await clock.advance(16000)
+  await clock.advance(40000)
+  expect(seen).toEqual([])
+  // a barra aparece (o mod terminou de carregar): só agora a contagem de 15 s começa
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await clock.advance(100)
+  expect(await ui.find({ type: 'Text', text: /envia em 15s/ })).toBeDefined()
+  await clock.advance(10000)
+  expect(seen).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /envia em 5s/ })).toBeDefined()
+  // dá para trocar o modelo nesse tempo: a troca pausa a contagem
+  await pickCard(ui as never, 'fable')
+  await clock.advance(30000)
+  expect(seen).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /aguardando você/ })).toBeDefined()
+  await ui.press({ key: 'send-now' })
   expect(seen).toEqual([REFACTOR])
+  await ui.unmount()
   // um reenvio logo depois também é descartado
   const r3 = await $.prompt.submit({ text: REFACTOR, origin: { kind: 'unclassified' }, wait: false } as never)
   expect(r3.drop).toMatch(/acabou de ser enviada/)
@@ -892,4 +907,24 @@ test('sugestão olha o pedido principal: passos de acabamento no fim não rebaix
   expect(az.reasons.join(' ')).not.toMatch(/logs|ferramentas externas/)
   // pedido curto e mecânico continua na Haiku
   expect(recommend("Corrija o typo 'recieve' no README")!.model).toBe('haiku')
+})
+
+test('tela que nunca aparece: depois de 90 s a tarefa segue com a sugestão, para não ficar presa', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  on('session.surfaces', () => ({ value: [] }))
+  const seen: string[] = []
+  on('prompt.submit', ($, e) => {
+    seen.push(e.text)
+    return { text: e.text }
+  })
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  await $.session.start({ cwd: '/tmp', surface: 'desktop', isInteractive: true })
+  const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r.drop).toMatch(/Maestro/)
+  await clock.settle()
+  await clock.advance(80000)
+  expect(seen).toEqual([])
+  await clock.advance(15000)
+  expect(seen).toEqual([REFACTOR])
 })
