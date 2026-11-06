@@ -7,11 +7,11 @@ import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmt
 import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
 import { mergeYours, pulseFor, questionIn, readActivity, wrapLines } from './activity'
-import { clip, describeTool, fmtDur, fmtTok, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
+import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.7.9'
+const VERSION = '0.7.10'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -266,7 +266,9 @@ function ultraSkippedToast($: $, choice: Choice, effort: Effort) {
 }
 
 // Envia de verdade: na conversa (se livre) ou como agente paralelo, conforme o modo.
-async function launch($: $, text: string, choice: Choice): Promise<'main' | 'agent'> {
+// `text` é a parte escrita pela pessoa (decide e casa com o turno); `raw`, quando
+// vem, é a mensagem inteira, com os blocos que o app anexou, e é o que volta à conversa.
+async function launch($: $, text: string, choice: Choice, raw = text): Promise<'main' | 'agent'> {
   const mode = await read($, modeA)
   const busy = await read($, mainBusyA)
   const route = resolveRoute(mode, busy, choice.isolated)
@@ -285,7 +287,7 @@ async function launch($: $, text: string, choice: Choice): Promise<'main' | 'age
   rememberLaunch(text)
   try {
     // O motor não passa este reenvio pelo hook do próprio Maestro: ele entra direto.
-    await $.prompt.submit({ text: withNote(text, helper), asUser: true })
+    await $.prompt.submit({ text: withNote(raw, helper), asUser: true })
   } catch (err) {
     const i = pendingMain.indexOf(pending)
     if (i >= 0) pendingMain.splice(i, 1)
@@ -300,7 +302,9 @@ async function fireHeld($: $, id: string) {
   await update($, heldA, () => null)
   const choice = await read($, choiceA)
   await resetDraft($)
-  await launch($, h.text, choice)
+  const raw = heldRaw.get(id) ?? h.text
+  heldRaw.delete(id)
+  await launch($, h.text, choice, raw)
 }
 
 async function cancelHeld($: $) {
@@ -349,9 +353,14 @@ async function refineHeld($: $, id: string, text: string, base: Suggestion | nul
   )
 }
 
-async function holdTask($: $, text: string) {
+// A mensagem inteira de cada contenção (com os blocos do app), para o reenvio.
+const heldRaw = new Map<string, string>()
+
+async function holdTask($: $, text: string, raw = text) {
   const base = recommend(text)
   const id = uid()
+  heldRaw.clear()
+  heldRaw.set(id, raw)
   heldSince = await $.clock.now()
   await update($, heldA, () => ({ id, text, thinking: true, paused: false, secondsLeft: null }))
   await update($, draftA, () => text)
@@ -513,8 +522,9 @@ async function registerMainTask(
   helper: boolean,
 ) {
   const raw = turnText.get(turnId)
-  if (raw === undefined || raw.trimStart().startsWith('<')) return
-  const text = stripNote(raw)
+  if (raw === undefined) return
+  const text = stripNote(humanPart(raw))
+  if (!text) return
   const id = `main-${turnId}`
   if ((await read($, tasksA)).some(t => t.id === id)) return
   const ef: Effort = effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh' || effort === 'max' ? effort : 'medium'
@@ -946,10 +956,11 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     const kind = e.origin?.kind
-    const extra = `${e.turnId ? ' · durante um turno' : ''}${e.wait ? ' · na fila' : ''}${e.isMeta ? ' · interno' : ''}`
-    const text = e.text.trim()
-    if (!isPerson(kind, e.isMeta) || !text || text.startsWith('/') || e.command || text.startsWith('<')) {
-      logSubmit(kind, text, e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `outra origem (${kind})` : 'aviso', extra)
+    const extra = `${e.turnId ? ' · durante um turno' : ''}${e.wait ? ' · na fila' : ''}${e.isMeta ? ' · interno' : ''}${hasNoticeBlocks(e.text) ? ' · com bloco do sistema anexado' : ''}`
+    // Só a parte escrita pela pessoa decide: os blocos do sistema anexados ficam de fora.
+    const text = humanPart(e.text)
+    if (!isPerson(kind, e.isMeta) || !text || text.startsWith('/') || e.command) {
+      logSubmit(kind, text || e.text.trim(), e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `outra origem (${kind})` : 'só aviso do sistema', extra)
       return next(e)
     }
     // O app reenviou uma mensagem que o Maestro já está segurando ou acabou de enviar.
@@ -987,7 +998,7 @@ export const register: Register = on => {
       if (!stored.isOverride) return next(e)
       await resetDraft($)
       if (needsUltraChange(stored.ultra) && !hasAttachments) {
-        $.clock.after(30, () => void launch($, text, stored).catch(() => undefined))
+        $.clock.after(30, () => void launch($, text, stored, e.text).catch(() => undefined))
         return { drop: 'Maestro: ajustando o Ultracode para esta mensagem.' }
       }
       const helper = stored.helper && canHelp(stored.model)
@@ -1028,7 +1039,7 @@ export const register: Register = on => {
     )
 
     if (gate) {
-      await holdTask($, text)
+      await holdTask($, text, e.text)
       return { drop: 'Maestro: escolhendo o modelo para esta tarefa. Confirme na barra acima do campo de mensagem.' }
     }
 
@@ -1064,8 +1075,9 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     await update($, mainBusyA, () => true)
     turnText.set(e.turnId, e.text)
-    const isNotice = e.text.trimStart().startsWith('<')
-    const p = isNotice ? undefined : takeMain(e.text)
+    // A escolha pendente casa com a parte escrita pela pessoa, sem os blocos do sistema.
+    const human = humanPart(e.text)
+    const p = human ? takeMain(human) : undefined
     if (p) {
       turnChoice.set(e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra, helper: p.helper })
       await update($, lastRunA, () => ({ model: p.model, effort: p.effort, ultra: p.ultra, isLive: true }) as LastRun)

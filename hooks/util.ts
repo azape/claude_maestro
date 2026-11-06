@@ -37,6 +37,23 @@ export const isPerson = (kind?: string, isMeta?: boolean) =>
 // Respostas curtas ("sim", "pode aplicar") seguem na conversa; só tarefas passam pelo Maestro.
 export const isTaskText = (t: string) => t.length >= 25 || t.split(/\s+/).length >= 5
 
+// O app anexa blocos como <system-reminder>…</system-reminder> no começo ou no fim da
+// mensagem (lembretes do sistema, memória) ao abrir ou retomar uma sessão. Para decidir
+// e mostrar, o Maestro olha só a parte que a pessoa escreveu. Um texto que vira vazio
+// era só um aviso (um agente que terminou, por exemplo).
+const EDGE_BLOCK_START = /^\s*<([a-zA-Z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*/
+const EDGE_BLOCK_END = /\s*<([a-zA-Z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*$/
+export function humanPart(text: string): string {
+  let t = text
+  for (let i = 0; i < 12; i++) {
+    const next = t.replace(EDGE_BLOCK_START, '').replace(EDGE_BLOCK_END, '')
+    if (next === t) break
+    t = next
+  }
+  return t.trim()
+}
+export const hasNoticeBlocks = (text: string) => humanPart(text) !== text.trim()
+
 // Worktree só existe para agente paralelo: ligado, a tarefa vai em paralelo em qualquer modo.
 export function resolveRoute(mode: Mode, mainBusy: boolean, worktree = false): 'main' | 'agent' {
   if (worktree || mode === 'agent') return 'agent'

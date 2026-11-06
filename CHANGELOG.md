@@ -2,6 +2,11 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.7.10
+
+- **Correção: mensagens com blocos do sistema anexados passavam sem o Maestro.** Ao abrir uma sessão nova ou voltar a uma sessão, o app anexa blocos como `<system-reminder>…</system-reminder>` no começo da mensagem (lembretes, memória). O Maestro tratava qualquer texto começando com `<` como aviso interno: a primeira mensagem da sessão nova seguia no modelo padrão sem contenção, e, ao voltar a uma sessão, o modelo escolhido à mão era ignorado porque o início do turno também descartava a escolha pendente. Agora o Maestro separa a parte escrita pela pessoa dos blocos anexados e decide só por ela: segura, sugere, casa a escolha manual com o turno e mostra na barra só o seu texto. O reenvio leva a mensagem inteira, com os blocos, para a conversa não perder o contexto. Um aviso puro (sem texto seu) continua passando direto.
+- `/maestro status` marca os envios que chegaram com bloco do sistema anexado.
+
 ## 0.7.9
 
 - **Correção: na primeira mensagem de uma sessão nova, a contagem corria sem você ver a barra.** Numa sessão nova a mensagem é digitada no app antes de a sessão existir; o Maestro a segurava e começava os 15 segundos assim que a Haiku respondia, enquanto o mod ainda carregava e a tela conectava. A barra aparecia com a contagem no fim, ou já enviada, e a tarefa seguia com o modelo sugerido sem tempo de ajuste. Agora a contagem só começa depois que a barra desenhou a mensagem na tela; até lá a mensagem fica segurada sem contar.

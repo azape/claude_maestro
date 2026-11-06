@@ -3,6 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import { CALIBRATION } from '../hooks/calibration'
 import { parseAi, recommend } from '../hooks/recommend'
 import { mergeYours, pulseFor, questionIn, readActivity, wrapLines } from '../hooks/activity'
+import { humanPart } from '../hooks/util'
 
 const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
@@ -927,4 +928,69 @@ test('tela que nunca aparece: depois de 90 s a tarefa segue com a sugestão, par
   expect(seen).toEqual([])
   await clock.advance(15000)
   expect(seen).toEqual([REFACTOR])
+})
+
+const REMINDER = '<system-reminder>\nLembrete do sistema anexado pelo app ao retomar a sessão. Não faz parte da mensagem.\n</system-reminder>\n\n'
+
+test('blocos do sistema anexados à mensagem (sessão nova ou retomada) não escondem a tarefa', async () => {
+  expect(humanPart(`${REMINDER}${REFACTOR}`)).toBe(REFACTOR)
+  expect(humanPart(`${REFACTOR}\n\n<system-reminder>x</system-reminder>`)).toBe(REFACTOR)
+  expect(humanPart(`${REMINDER}${REFACTOR}\n<ide-context>abc</ide-context>`)).toBe(REFACTOR)
+  // só aviso (um agente que terminou): vira vazio
+  expect(humanPart('<task-notification>agente terminou</task-notification>')).toBe('')
+  // uma tag no meio do texto da pessoa não é bloco anexado
+  expect(humanPart('ajuste o <div> do layout para o mobile')).toBe('ajuste o <div> do layout para o mobile')
+})
+
+test('sessão nova: a primeira mensagem vem com bloco do sistema e mesmo assim é segurada', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const seen: string[] = []
+  on('prompt.submit', ($, e) => {
+    seen.push(e.text)
+    return { text: e.text }
+  })
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const r = await $.prompt.submit({ text: `${REMINDER}${REFACTOR}`, origin: SDK, wait: false })
+  expect(r.drop).toMatch(/escolhendo o modelo/)
+  // a barra mostra só o que a pessoa escreveu
+  expect(await ui.find({ type: 'Text', text: /^refatorar a arquitetura/ })).toBeDefined()
+  await clock.settle()
+  await clock.advance(16000)
+  // o reenvio leva a mensagem inteira, com o bloco, para a conversa não perder o contexto
+  expect(seen).toEqual([`${REMINDER}${REFACTOR}`])
+  // um aviso puro continua passando direto
+  const r2 = await $.prompt.submit({ text: '<task-notification>agente terminou</task-notification>', origin: SDK, wait: false })
+  expect(r2.drop).toBeUndefined()
+  await ui.unmount()
+})
+
+test('sessão retomada: o modelo escolhido à mão vale mesmo com bloco do sistema no turno', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  const steps: string[] = []
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await pickCard(ui as never, 'fable')
+  await ui.press({ key: 'e-high' })
+  const r = await $.prompt.submit({ text: `${REMINDER}${JIRA}`, origin: SDK, wait: false })
+  expect(r.drop).toBeUndefined()
+  // o turno chega com o bloco na frente: a escolha pendente ainda casa
+  const t = await $.turn.start({ text: `${REMINDER}${JIRA}`, turnId: 'r1' })
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
+    // consome
+  }
+  expect(steps[0]).toBe('claude-fable-5-1/high')
+  // a tarefa registrada mostra só o texto da pessoa
+  const row = (await ui.findAll({ type: 'Button' })).find(b => /^Conversa · Verifique/.test(String(b.props.label)))
+  expect(row).toBeDefined()
+  await ui.unmount()
 })
