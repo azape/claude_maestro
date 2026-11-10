@@ -1,6 +1,29 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="Maestro, um produto Azape" width="420">
+  </picture>
+</p>
+
 # Maestro
 
-Mod para o Claude Code que acaba com o "tudo no mesmo modelo". Uma barra acima do campo de mensagem sugere modelo e esforço para cada tarefa, deixa você confirmar ou trocar, e roda a tarefa na conversa ou como agente em paralelo, com todas as tarefas visíveis numa lista só.
+Um mod visual e interativo para o [Claude Code](https://claude.com/claude-code) que escolhe o modelo e o esforço certos para cada tarefa, deixa você corrigir antes de rodar e mostra tudo o que está em andamento. Criado por Tiago Hintz, na Azape.
+
+## O problema e o objetivo
+
+Quem usa o Claude Code costuma deixar tudo no mesmo modelo: ou o mais forte para tudo (caro e lento para um commit ou um renomear), ou o mais barato para tudo (e a tarefa difícil sai fraca). Trocar à mão a cada mensagem dá trabalho, e ninguém lembra.
+
+O Maestro resolve isso sem tirar o controle de você:
+
+- **Sugere** modelo e esforço para cada mensagem, com o motivo, por uma heurística local e uma segunda opinião da Haiku.
+- **Segura o envio por 15 segundos** para você aceitar, trocar ou cancelar. Nada sai com um modelo que você não viu.
+- **Roda onde fizer sentido**: na conversa, ou como agente em paralelo (inclusive numa cópia separada do repositório, um git worktree), sem travar a conversa.
+- **Mostra o que importa**: todos os modelos como cartões, as tarefas em andamento, o passo atual, o custo estimado e o resumo de cada tarefa concluída.
+- **Economiza**: com o Apoio Haiku, o modelo forte raciocina e edita, e um ajudante Haiku faz a leitura em volume (logs, muitos arquivos, tickets), que é a maior parte dos tokens.
+
+## Estado do projeto
+
+Versão atual: veja `.claude-plugin/plugin.json` e o [CHANGELOG](CHANGELOG.md), que lista as mudanças de comportamento de cada versão desde a 0.5.0. O histórico do git tem uma versão por commit, da 0.1 em diante, cada uma com uma tag `vX.Y.Z`.
 
 ## Como usar
 
@@ -69,19 +92,67 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 
 ## Instalar
 
-Requer Claude Code 2.1.294 ou mais novo.
+Requer Claude Code 2.1.294 ou mais novo (validado até a 2.1.321).
+
+**Pelo zip (recomendado).** Baixe o `maestro-X.Y.Z.zip` mais recente em [Releases](../../releases/latest) e rode:
 
 ```
-mkdir -p ~/.claude/skills && ln -s ~/.azape/mods/maestro ~/.claude/skills/maestro
+mkdir -p ~/.azape/mods/maestro
+unzip -o maestro-X.Y.Z.zip -d ~/.azape/mods/maestro
+mkdir -p ~/.claude/skills
+ln -sfn ~/.azape/mods/maestro ~/.claude/skills/maestro
 ```
 
-Toda sessão nova carrega o mod sozinha, e as edições na pasta recarregam na hora.
+Toda sessão nova carrega o mod sozinha, e as edições na pasta recarregam na hora. Para atualizar, descompacte o zip novo por cima, na mesma pasta.
 
-Para o time: suba esta pasta como repositório no GitHub (o `.claude-plugin/marketplace.json` já está aqui) e cada pessoa instala com `/plugin install maestro --marketplace <owner>/<repo>`.
+**Direto do repositório.** Clone e aponte o link para a pasta clonada:
+
+```
+git clone git@github.com:azape/claude_maestro.git ~/Documents/DESENV/claude_maestro
+mkdir -p ~/.claude/skills
+ln -sfn ~/Documents/DESENV/claude_maestro ~/.claude/skills/maestro
+```
+
+**Para o time, como plugin.** O `.claude-plugin/marketplace.json` já está no repositório: `/plugin install maestro --marketplace azape/claude_maestro`.
+
+Para conferir que carregou: abra uma sessão, a barra aparece acima do campo de mensagem, e `/maestro status` mostra a versão.
+
+## Diagnóstico
+
+`/maestro status` mostra a versão, a superfície, o estado da contenção e os últimos envios. `/maestro diario` mostra as últimas linhas do diário local (`~/.azape/maestro-diag.log`, ou `~/.claude/maestro-diag.log`), que registra cada sessão, envio, turno (modelo pedido e modelo usado) e erro de hook. Nada sai da sua máquina.
 
 ## Desenvolvimento
+
+Estrutura:
+
+```
+.claude-plugin/   plugin.json e marketplace.json
+hooks/            hooks.json e o módulo (register.tsx), catálogo de modelos, heurística, calibração
+types/            contrato de estado do mod (PluginState)
+tests/            testes (claude plugin test)
+scripts/          build-zip.sh
+assets/           logo
+.github/          workflow que gera o zip
+```
 
 ```
 claude plugin validate .
 claude plugin test .
 ```
+
+O catálogo de modelos, com nome, id e preço, fica em `hooks/models.ts`; as regras da sugestão local, em `hooks/recommend.ts`; as tarefas de referência da calibração, em `hooks/calibration.ts` (`/maestro calibrar`).
+
+## Gerar o zip e publicar uma versão
+
+O zip é gerado sozinho pelo GitHub Actions (`.github/workflows/build.yml`):
+
+- A cada push na `main` e em pull requests, o workflow valida que o `CHANGELOG.md` tem a versão do `plugin.json` e gera o `maestro-X.Y.Z.zip` como artefato da execução.
+- Ao empurrar uma tag `vX.Y.Z`, o workflow confere que a tag bate com o `plugin.json`, gera o zip e o anexa a uma Release do GitHub, com as notas tiradas do CHANGELOG.
+
+Para publicar: aumente a versão em `.claude-plugin/plugin.json` e na constante `VERSION` de `hooks/register.tsx`, escreva a entrada no `CHANGELOG.md`, faça o commit e rode:
+
+```
+git tag vX.Y.Z && git push origin main vX.Y.Z
+```
+
+Para gerar o zip na sua máquina: `scripts/build-zip.sh` (saída em `dist/`).
