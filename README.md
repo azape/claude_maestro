@@ -16,7 +16,7 @@ Onde o campo de mensagem é visível ao mod, a sugestão também aparece enquant
 
 ### Modelos e esforço
 
-Cada modelo aparece como um cartão com cor, custo e a aderência à tarefa. No app desktop o cartão inteiro é clicável e acende ao passar o mouse (depois de um clique, as setas e o Enter também funcionam). No terminal, o nome no cartão é o botão. Os quatro modelos (Haiku 5.5, Sonnet 5.5, Opus 5.5 e Fable 5.1) aceitam os cinco níveis de esforço: low, medium, high, xhigh e max. Nas sugestões automáticas, e ao clicar no cartão, Opus e Fable entram em medium, onde esses modelos já rendem o melhor; high, xhigh, max e Ultracode só quando você escolhe o esforço.
+Cada modelo aparece como um cartão com cor, custo e a aderência à tarefa. No app desktop o cartão inteiro é clicável e acende ao passar o mouse (depois de um clique, as setas e o Enter também funcionam). No terminal, o nome no cartão é o botão. Os quatro modelos (Haiku 5.5, Sonnet 5.5, Opus 5.5 e Fable 5.2) aceitam os cinco níveis de esforço: low, medium, high, xhigh e max. Nas sugestões automáticas, e ao clicar no cartão, Opus e Fable entram em medium, onde esses modelos já rendem o melhor; high, xhigh, max e Ultracode só quando você escolhe o esforço.
 
 **Ultracode** liga os fluxos de trabalho orquestrados para a tarefa e vale junto com qualquer nível de esforço, como no próprio Claude Code ("Effort stays"): Fable em high com Ultracode roda em high, com os fluxos ligados. O botão fica ao lado dos níveis e marca ✓ quando ligado; trocar o nível não o desliga. Por baixo, o Ultracode é uma chave da sessão que só o `/effort` altera; o Maestro a liga ou desliga antes de cada tarefa na conversa, só quando o estado precisa mudar, e essas linhas não aparecem na conversa. Agentes em paralelo (incluindo Worktree) não usam fluxos de trabalho: lá a tarefa roda sem Ultracode, no esforço escolhido, e um aviso diz isso. Se o Ultracode não estiver disponível (exige "dynamic workflows" ligado em /config e um modelo de sessão que o aceite), a tarefa segue sem ele, no esforço escolhido, e um aviso explica.
 
@@ -53,7 +53,8 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 
 - **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio.
 - **Recolher** ou `/maestro`: esconde e mostra a barra.
-- `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável).
+- `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável, últimos envios).
+- `/maestro diario`: as últimas 40 linhas do diário de diagnóstico. O Maestro registra num arquivo local (`~/.azape/maestro-diag.log`, ou `~/.claude/maestro-diag.log` se a pasta não existir; últimas 800 linhas) cada abertura de sessão, cada envio (origem, decisão e os 40 primeiros caracteres da mensagem), cada turno (modelo que a sessão pediu e modelo que foi usado) e cada erro de hook. Serve para entender por que uma mensagem passou sem contenção ou rodou em outro modelo. Nada sai da sua máquina.
 - `/maestro calibrar`: roda as tarefas de referência de `hooks/calibration.ts`, do trivial ao muito difícil, pela heurística e pela Haiku, e mostra o modelo e o apoio esperados contra os sugeridos.
 - `/maestro relatorio`: custo, tempo e conclusão das tarefas encerradas, por modelo, com e sem apoio.
 - `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.
@@ -61,7 +62,8 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 ## Como funciona por baixo
 
 - A sugestão local é uma heurística (pistas em português e inglês, tamanho da descrição, arquivos citados) e roda sem custo. Ajuste em `hooks/recommend.ts`; o catálogo de modelos fica em `hooks/models.ts`.
-- **Na conversa**, modelo e esforço são trocados só nas requisições daquele turno (hook `turn.step`). O modelo padrão da sessão não muda.
+- **Na conversa**, modelo e esforço são trocados só nas requisições daquele turno (hook `turn.step`). O modelo padrão da sessão não muda. O modelo é pedido pelo alias da família (`haiku`, `sonnet`, `opus`, `fable`), que o Claude Code resolve para a versão mais nova; por isso um lançamento como o Fable 5.2 vale sem mexer no mod (o catálogo em `hooks/models.ts` só dá nome e preço).
+- As escolhas à espera do turno ficam no estado da sessão, então sobrevivem a uma recarga do mod. No app desktop a sessão abre sem tela; depois que a barra aparece uma vez, o Maestro passa a segurar já a primeira mensagem das sessões novas abertas do mesmo jeito. Se a barra não aparecer em 45 segundos, a tarefa segue com a sugestão.
 - **Agente paralelo** usa tipos `maestro:<modelo>-<esforço>[-wt]`, registrados ao abrir a sessão e escondidos do modelo principal. Os agentes herdam o modo de permissão da sessão e leem o CLAUDE.md e o AGENTS.md do repositório.
 - Destino e confirmação ficam salvos entre sessões.
 

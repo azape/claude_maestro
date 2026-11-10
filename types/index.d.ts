@@ -97,7 +97,15 @@ export type Held = {
   thinking: boolean
   paused: boolean
   secondsLeft: number | null
+  // A mensagem inteira, com os blocos que o app anexou (é o que volta à conversa), e
+  // desde quando está segurada. Ficam no estado para sobreviver a uma recarga do mod.
+  raw?: string
+  since?: number
 }
+
+// Uma escolha à espera do turno da conversa (casada pelo texto) ou já ligada a um turno.
+export type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
+export type TurnChoice = { model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
 
 export type LastRun = { model: ModelId; effort: Effort; ultra?: boolean; isLive: boolean }
 
@@ -117,6 +125,10 @@ declare module 'claude-code' {
       held: Held | null
       confirm: boolean
       mainBusy: boolean
+      pending: Pending[]
+      turns: Record<string, TurnChoice>
+      beat: number
+      hasUi: boolean
     }
   }
 }

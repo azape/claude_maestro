@@ -145,7 +145,7 @@ test('ao enviar uma tarefa: segura, sugere, o Haiku refina e envia sozinho após
   for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
-  expect(steps[0]).toBe('claude-haiku-5-5/medium')
+  expect(steps[0]).toBe('haiku/medium')
   await ui.unmount()
 })
 
@@ -266,7 +266,7 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
   for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
-  expect(steps[1]).toBe('claude-haiku-5-5/low')
+  expect(steps[1]).toBe('haiku/low')
   await ui.unmount()
 })
 
@@ -333,7 +333,7 @@ test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as l
     // consome o stream
   }
   // o Ultracode não troca o esforço: roda no nível escolhido, com os fluxos de trabalho ligados
-  expect(steps[0]).toBe('claude-opus-5-5/high')
+  expect(steps[0]).toBe('opus/high')
   await $.turn.complete({ turnId: t1.turnId, answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
 
   // as linhas do /effort que o Maestro disparou ficam fora da conversa
@@ -571,7 +571,7 @@ test('Fable escolhido à mão vale para a próxima mensagem, mesmo curta, e sobr
   await step('n1', '<task-notification>agente terminou</task-notification>')
   expect(steps[0]).toBe('claude-opus-5-5/medium')
   await step('s1', 'sim, pode seguir')
-  expect(steps[1]).toBe('claude-fable-5-1/medium')
+  expect(steps[1]).toBe('fable/medium')
 
   // a escolha manual vale uma vez: a próxima resposta curta volta ao modelo da sessão
   await $.prompt.submit({ text: 'ok, obrigado', origin: SDK, wait: false })
@@ -603,7 +603,7 @@ test('Fable escolhido durante a espera roda em Fable, mesmo começando bem depoi
   for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
     // consome o stream
   }
-  expect(steps[0]).toBe('claude-fable-5-1/medium')
+  expect(steps[0]).toBe('fable/medium')
   await ui.unmount()
 })
 
@@ -692,7 +692,7 @@ test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o 
   for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
     // consome
   }
-  expect(models[0]).toBe('claude-opus-5-5')
+  expect(models[0]).toBe('opus')
 
   // o modelo chama o ajudante: ele aparece dentro da tarefa
   await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'maestro:apoio' })
@@ -836,7 +836,7 @@ test('Ultracode em agente paralelo: avisa que não se aplica e mantém o esforç
   const types: string[] = []
   on('agent.spawn', ($, e) => {
     types.push(String((e as unknown as Record<string, unknown>).subagent_type))
-    return { model: 'claude-fable-5-1', agentId: 'ag1' }
+    return { model: 'claude-fable-5-2', agentId: 'ag1' }
   })
   await startSession($)
   const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
@@ -889,7 +889,7 @@ test('contenção nas versões novas: rascunho visto, origem não atestada e ane
   for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })) {
     // consome
   }
-  expect(steps[0]).toMatch(/^claude-(opus|fable)-/)
+  expect(steps[0]).toMatch(/^(opus|fable)\//)
 
   const st = await $.command.run({ command: 'maestro', args: 'status' } as never)
   expect(st.text).toMatch(/contida para confirmar/)
@@ -910,7 +910,7 @@ test('sugestão olha o pedido principal: passos de acabamento no fim não rebaix
   expect(recommend("Corrija o typo 'recieve' no README")!.model).toBe('haiku')
 })
 
-test('tela que nunca aparece: depois de 90 s a tarefa segue com a sugestão, para não ficar presa', async ($, on) => {
+test('tela que nunca aparece: depois de 45 s a tarefa segue com a sugestão, para não ficar presa', async ($, on) => {
   engine(on)
   const clock = mock.clock(on)
   on('session.surfaces', () => ({ value: [] }))
@@ -924,9 +924,9 @@ test('tela que nunca aparece: depois de 90 s a tarefa segue com a sugestão, par
   const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   expect(r.drop).toMatch(/Maestro/)
   await clock.settle()
-  await clock.advance(80000)
+  await clock.advance(40000)
   expect(seen).toEqual([])
-  await clock.advance(15000)
+  await clock.advance(10000)
   expect(seen).toEqual([REFACTOR])
 })
 
@@ -988,9 +988,68 @@ test('sessão retomada: o modelo escolhido à mão vale mesmo com bloco do siste
   for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
     // consome
   }
-  expect(steps[0]).toBe('claude-fable-5-1/high')
+  expect(steps[0]).toBe('fable/high')
   // a tarefa registrada mostra só o texto da pessoa
   const row = (await ui.findAll({ type: 'Button' })).find(b => /^Conversa · Verifique/.test(String(b.props.label)))
   expect(row).toBeDefined()
   await ui.unmount()
+})
+
+test('app sem tela ao abrir: depois de ver a tela uma vez, a primeira mensagem de uma sessão nova já é segurada', async ($, on) => {
+  // Uma sessão anterior, aberta do mesmo jeito, mostrou a barra.
+  mock.store(on, { uiSeen: { 'claude-desktop|sem-terminal': true } })
+  mock.env(on, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
+  const clock = mock.clock(on)
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: 'ok' }))
+  on('agent.register', () => ({ value: 'ok' }))
+  on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
+  on('agent.list', () => ({ value: [] }))
+  on('settings.read', () => ({ value: {} }))
+  on('session.surfaces', () => ({ value: [] }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  const seen: string[] = []
+  on('prompt.submit', ($, e) => {
+    seen.push(e.text)
+    return { text: e.text }
+  })
+  // Sessão nova no app: sem superfície ainda e sem terminal.
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: false })
+  const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r.drop).toMatch(/Maestro/)
+  expect(seen).toEqual([])
+  await clock.settle()
+})
+
+test('turno de subagente não ocupa a conversa nem leva a escolha da mensagem', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  const steps: string[] = []
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  await pickCard(ui as never, 'opus')
+  const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r.drop).toBeUndefined()
+  // Um subagente começa com o mesmo texto (o modelo repassou o pedido): não é o turno da conversa.
+  await $.turn.start({ text: REFACTOR, turnId: 'sub', agentId: 'ag9' })
+  const t = await $.turn.start({ text: REFACTOR, turnId: 'principal' })
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[0]).toBe('opus/medium')
+  await $.turn.complete({ turnId: t.turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
+  // Outro subagente começa depois: a conversa continua livre.
+  await $.turn.start({ text: 'outra coisa qualquer para o subagente', turnId: 'sub2', agentId: 'ag10' })
+  const st = await $.command.run({ command: 'maestro', args: 'status' } as never)
+  expect(st.text).toMatch(/conversa ocupada: não/)
 })

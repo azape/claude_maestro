@@ -17,9 +17,10 @@ export type ModelInfo = {
   price: { in: number; out: number; cache: number }
 }
 
-// Últimos modelos públicos (out/2026). O alias passado ao Claude Code sempre
-// resolve para a versão mais nova da família. Os quatro aceitam os cinco níveis
-// de esforço; o padrão é medium, exceto no Fable (high).
+// Últimos modelos públicos (nov/2026). O Maestro pede o modelo ao Claude Code pelo
+// alias da família (haiku, sonnet, opus, fable), que resolve para a versão mais nova;
+// nome, id completo e preço aqui servem para a barra e para o custo estimado. Os quatro
+// aceitam os cinco níveis de esforço; o padrão é medium, exceto no Fable (high).
 export const MODELS: ModelInfo[] = [
   {
     id: 'haiku',
@@ -66,8 +67,8 @@ export const MODELS: ModelInfo[] = [
   },
   {
     id: 'fable',
-    name: 'Fable 5.1',
-    fullId: 'claude-fable-5-1',
+    name: 'Fable 5.2',
+    fullId: 'claude-fable-5-2',
     tagline: 'fronteira (Mythos)',
     bestFor: 'escopo enorme, problemas que resistiram, reescritas',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -77,7 +78,8 @@ export const MODELS: ModelInfo[] = [
     center: 90,
     color: '#f2a33a',
     note: 'exige acesso ao Fable na conta',
-    price: { in: 10, out: 50, cache: 0.25 },
+    // Fable 5.2: mais barato que o 5.1 (que custava 10 / 50 / 0,25).
+    price: { in: 8, out: 40, cache: 0.2 },
   },
 ]
 

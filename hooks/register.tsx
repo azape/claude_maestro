@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { Action, Choice, Effort, HistoryEntry, LastRun, Mode, ModelId, Suggestion, Task } from '../types'
+import type { Action, Choice, Effort, HistoryEntry, LastRun, Mode, ModelId, Pending, Suggestion, Task, TurnChoice } from '../types'
 import { effortMeter, modelPill, modelPillDuo } from './art'
 import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmtUsd, model } from './models'
 import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive,
 
 type $ = EngineInterface
 
-const VERSION = '0.7.10'
+const VERSION = '0.8.0'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -34,6 +34,51 @@ const lastRunA = atom({ plugin: 'maestro', key: 'lastRun' } as const, null)
 const heldA = atom({ plugin: 'maestro', key: 'held' } as const, null)
 const confirmA = atom({ plugin: 'maestro', key: 'confirm' } as const, true)
 const mainBusyA = atom({ plugin: 'maestro', key: 'mainBusy' } as const, false)
+// O que precisa sobreviver a uma recarga do mod (o motor recarrega o módulo quando o
+// processo de hooks reinicia, e as variáveis do módulo voltam ao zero): as escolhas à
+// espera do turno, as escolhas dos turnos em andamento, o último sinal de vida da
+// conversa e se esta sessão já mostrou alguma tela.
+const pendingA = atom({ plugin: 'maestro', key: 'pending' } as const, [])
+const turnsA = atom({ plugin: 'maestro', key: 'turns' } as const, {})
+const beatA = atom({ plugin: 'maestro', key: 'beat' } as const, 0)
+const hasUiA = atom({ plugin: 'maestro', key: 'hasUi' } as const, false)
+
+// ── Diário de diagnóstico ───────────────────────────────────────────────
+// Cada carga do módulo ganha uma marca; no diário, uma marca nova no meio de uma sessão
+// mostra que o mod foi recarregado. O diário fica num arquivo local (~/.azape ou
+// ~/.claude, maestro-diag.log), com as últimas 800 linhas: sessão, envios (origem e o
+// que o Maestro decidiu), turnos (modelo pedido e modelo usado) e erros dos hooks.
+const LOAD = Math.random().toString(36).slice(2, 6)
+let sessionTag = '?'
+let envKey = 'desconhecido'
+let diagPath: string | null | undefined
+let diagBuf: string[] = []
+let diagChain: Promise<void> = Promise.resolve()
+function diag($: $, line: string) {
+  const stamp = new Date().toISOString().slice(5, 19).replace('T', ' ')
+  diagBuf.push(`${stamp} ${sessionTag}/${LOAD} ${line.replace(/\s+/g, ' ').slice(0, 320)}`)
+  diagChain = diagChain
+    .then(async () => {
+      if (diagBuf.length === 0) return
+      if (diagPath === undefined) {
+        const home = await $.env.get('HOME')
+        diagPath = home ? `${home}/${(await $.fs.exists(`${home}/.azape`)) ? '.azape' : '.claude'}/maestro-diag.log` : null
+      }
+      if (!diagPath) return
+      const rows = diagBuf
+      diagBuf = []
+      let old = ''
+      try {
+        old = await $.fs.read(diagPath)
+      } catch {
+        // ainda não existe
+      }
+      const all = (old ? old.split('\n').filter(Boolean) : []).concat(rows)
+      await $.fs.write(diagPath, all.slice(-800).join('\n') + '\n')
+    })
+    .catch(() => undefined)
+}
+const errText = (err: unknown) => clip(err instanceof Error ? err.message : typeof err === 'string' ? err : JSON.stringify(err ?? 'sem detalhe'), 160)
 
 const AGENT_PROMPT = `You are a software engineering agent dispatched from the Maestro panel to work in the user's repository on one task.
 Work autonomously with the tools you have: read before you edit, keep changes minimal and consistent with the codebase conventions (follow CLAUDE.md / AGENTS.md when present), and verify your work by running the project's tests, linters or build when they exist.
@@ -73,25 +118,52 @@ const isRecentLaunch = (text: string) => {
   return recentLaunches.some(l => l.key === k && l.at >= cutoff)
 }
 
-// Estado que só vive enquanto o módulo está carregado.
-type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
 // Escolhas à espera do turno da conversa, na ordem de envio. Casadas pelo texto da
 // mensagem: uma mensagem na fila pode começar minutos depois, e avisos de agentes
-// podem abrir turnos no meio do caminho.
-const pendingMain: Pending[] = []
+// podem abrir turnos no meio do caminho. Ficam no estado da sessão, não em variável
+// do módulo, para não se perderem se o mod recarregar entre o envio e o turno.
 const norm = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80)
-function queueMain(p: Pending) {
+const samePending = (a: Pending, b: Pending) => a.at === b.at && a.text === b.text
+async function queueMain($: $, p: Pending) {
   const cutoff = Date.now() - 30 * 60 * 1000
-  while (pendingMain.length && pendingMain[0]!.at < cutoff) pendingMain.shift()
-  pendingMain.push(p)
+  await update($, pendingA, list => [...list.filter(x => x.at >= cutoff), p])
 }
-function takeMain(turnText: string): Pending | undefined {
+async function dropPending($: $, p: Pending) {
+  await update($, pendingA, list => list.filter(x => !samePending(x, p)))
+}
+async function takeMain($: $, turnText: string): Promise<Pending | undefined> {
   const t = norm(turnText)
   if (!t) return undefined
-  const i = pendingMain.findIndex(p => t.includes(norm(p.text)) || norm(p.text).includes(t))
-  return i >= 0 ? pendingMain.splice(i, 1)[0] : undefined
+  const p = (await read($, pendingA)).find(x => t.includes(norm(x.text)) || norm(x.text).includes(t))
+  if (p) await dropPending($, p)
+  return p
 }
-const turnChoice = new Map<string, { model: ModelId; effort: Effort; ultra: boolean; helper: boolean }>()
+// A escolha de cada turno em andamento: na memória e, como reserva, no estado.
+const turnChoice = new Map<string, TurnChoice>()
+async function setTurn($: $, turnId: string, c: TurnChoice) {
+  turnChoice.set(turnId, c)
+  const cutoff = Date.now() - 6 * 60 * 60 * 1000
+  await update($, turnsA, all => ({ ...Object.fromEntries(Object.entries(all).filter(([, v]) => v.at >= cutoff)), [turnId]: c }))
+}
+async function getTurn($: $, turnId: string): Promise<TurnChoice | undefined> {
+  const c = turnChoice.get(turnId) ?? (await read($, turnsA))[turnId]
+  if (c) turnChoice.set(turnId, c)
+  return c
+}
+async function endTurn($: $, turnId: string) {
+  turnChoice.delete(turnId)
+  if (turnId in (await read($, turnsA))) await update($, turnsA, all => Object.fromEntries(Object.entries(all).filter(([k]) => k !== turnId)))
+}
+// A conversa conta como ocupada enquanto um turno dá sinal de vida. Sem sinal por muito
+// tempo (o fim do turno não chegou ao mod, por exemplo numa recarga), deixa de contar.
+const BEAT_STALE_MS = 20 * 60 * 1000
+async function mainIsBusy($: $): Promise<boolean> {
+  if (!(await read($, mainBusyA))) return false
+  if (Date.now() - (await read($, beatA)) < BEAT_STALE_MS) return true
+  await update($, mainBusyA, () => false)
+  diag($, 'conversa ocupada sem sinal de vida há mais de 20 min: liberada')
+  return false
+}
 // Ajudantes do Apoio Haiku em andamento: id do agente -> tarefa que o chamou.
 const helperOf = new Map<string, string>()
 // Ultracode na sessão, como o /effort respondeu por último; null enquanto não sabemos.
@@ -108,12 +180,28 @@ let bandRenders = 0
 // A contagem só começa depois que você consegue ver a barra com a mensagem: numa
 // sessão nova, a barra aparece segundos depois do envio, enquanto o mod carrega.
 let heldShown: string | null = null
-let heldSince = 0
 // Sem barra nenhuma por este tempo, a tarefa segue com a sugestão, para não ficar presa.
-const HELD_BLIND_MS = 90 * 1000
+const HELD_BLIND_MS = 45 * 1000
 // Alguma tela já se mostrou nesta sessão (REPL, app desktop conectado, barra desenhada).
 // Em modo sem tela (claude -p, SDK sem app) continua false e o Maestro nunca segura.
 let uiKnown = false
+// Uma tela se mostrou: vale para o resto da sessão (estado) e ensina o Maestro que
+// sessões abertas deste jeito (mesmo ponto de entrada) têm tela, para que a primeira
+// mensagem de uma sessão nova já seja segurada, antes de o app terminar de conectar.
+let uiMarked = false
+async function markUi($: $, how: string) {
+  uiKnown = true
+  if (uiMarked) return
+  uiMarked = true
+  try {
+    if (!(await read($, hasUiA))) await update($, hasUiA, () => true)
+    const seen = ((await $.store.get('uiSeen')) ?? {}) as Record<string, boolean>
+    if (!seen[envKey]) await $.store.set('uiSeen', { ...seen, [envKey]: true })
+    diag($, `tela: ${how} (entrada ${envKey})`)
+  } catch (err) {
+    diag($, `tela: ${how}, sem gravar (${errText(err)})`)
+  }
+}
 const LIST_VIEW = '__list'
 // Página atual da lista de tarefas (0 = mais recentes).
 let listPage = 0
@@ -126,7 +214,8 @@ let lastBand: { surface: string; maxRows: number; cols: number; at: number } | n
 
 // Últimos envios e o que o Maestro fez com cada um, para o /maestro status.
 const submitLog: { at: number; kind: string; text: string; what: string }[] = []
-function logSubmit(kind: string | undefined, text: string, what: string, extra = '') {
+function logSubmit($: $, kind: string | undefined, text: string, what: string, extra = '') {
+  diag($, `envio [${kind ?? 'sem origem'}${extra}] ${what} "${clip(text, 40)}"`)
   submitLog.push({ at: Date.now(), kind: `${kind ?? 'sem origem'}${extra}`, text: text.slice(0, 50), what })
   while (submitLog.length > 30) submitLog.shift()
 }
@@ -270,7 +359,7 @@ function ultraSkippedToast($: $, choice: Choice, effort: Effort) {
 // vem, é a mensagem inteira, com os blocos que o app anexou, e é o que volta à conversa.
 async function launch($: $, text: string, choice: Choice, raw = text): Promise<'main' | 'agent'> {
   const mode = await read($, modeA)
-  const busy = await read($, mainBusyA)
+  const busy = await mainIsBusy($)
   const route = resolveRoute(mode, busy, choice.isolated)
   // O Ultracode não mexe no esforço: liga os fluxos de trabalho e o esforço fica o escolhido.
   const effort: Effort = fitEffort(choice.model, choice.effort)
@@ -283,14 +372,15 @@ async function launch($: $, text: string, choice: Choice, raw = text): Promise<'
   const ultraOn = await ensureUltra($, choice.ultra)
   const helper = choice.helper && canHelp(choice.model)
   const pending: Pending = { text, model: choice.model, effort, ultra: choice.ultra && ultraOn, helper, at: Date.now() }
-  queueMain(pending)
+  await queueMain($, pending)
   rememberLaunch(text)
+  diag($, `envia à conversa: ${choice.model}/${effort}${pending.ultra ? ' ultracode' : ''}${helper ? ' +apoio' : ''} "${clip(text, 40)}"`)
   try {
     // O motor não passa este reenvio pelo hook do próprio Maestro: ele entra direto.
     await $.prompt.submit({ text: withNote(raw, helper), asUser: true })
   } catch (err) {
-    const i = pendingMain.indexOf(pending)
-    if (i >= 0) pendingMain.splice(i, 1)
+    await dropPending($, pending)
+    diag($, `ERRO ao enviar à conversa: ${errText(err)}`)
     $.ui.toast(`Não consegui enviar à conversa (${clip(err instanceof Error ? err.message : String(err), 80)})`)
   }
   return 'main'
@@ -302,9 +392,7 @@ async function fireHeld($: $, id: string) {
   await update($, heldA, () => null)
   const choice = await read($, choiceA)
   await resetDraft($)
-  const raw = heldRaw.get(id) ?? h.text
-  heldRaw.delete(id)
-  await launch($, h.text, choice, raw)
+  await launch($, h.text, choice, h.raw ?? h.text)
 }
 
 async function cancelHeld($: $) {
@@ -353,16 +441,11 @@ async function refineHeld($: $, id: string, text: string, base: Suggestion | nul
   )
 }
 
-// A mensagem inteira de cada contenção (com os blocos do app), para o reenvio.
-const heldRaw = new Map<string, string>()
-
 async function holdTask($: $, text: string, raw = text) {
   const base = recommend(text)
   const id = uid()
-  heldRaw.clear()
-  heldRaw.set(id, raw)
-  heldSince = await $.clock.now()
-  await update($, heldA, () => ({ id, text, thinking: true, paused: false, secondsLeft: null }))
+  const since = await $.clock.now()
+  await update($, heldA, () => ({ id, text, thinking: true, paused: false, secondsLeft: null, raw, since }))
   await update($, draftA, () => text)
   await update($, suggestionA, () => base)
   if (base)
@@ -499,10 +582,14 @@ async function setConfirm($: $, enabled: boolean) {
 async function hasBand($: $): Promise<boolean> {
   if (bandRenders > 0 || uiKnown) return true
   try {
+    if (await read($, hasUiA)) {
+      uiKnown = true
+      return true
+    }
     for (let i = 0; i < 30; i++) {
       const s = await $.session.surfaces()
-      if (s.includes('terminal') || s.includes('desktop')) {
-        uiKnown = true
+      if (s.some(x => x !== 'mobile')) {
+        void markUi($, `superfície ${s.join(',')} ao enviar`)
         return true
       }
       await $.clock.sleep(100)
@@ -732,8 +819,9 @@ async function statusText($: $): Promise<string> {
       ? `barra: ${bandRenders} desenhos, último em ${b.surface} com ${b.maxRows} linhas e ${b.cols} colunas`
       : 'barra: nenhum desenho ainda (se isto persistir, o app não pediu a barra ao mod)',
     `campo de mensagem observável: ${observedDraft ? 'sim' : 'ainda não (no app desktop o campo é do app; a sugestão vem ao enviar)'}`,
-    `tela conhecida (o Maestro pode segurar envios): ${uiKnown || bandRenders > 0 ? 'sim' : 'não'}`,
-    `modo: ${await read($, modeA)} · confirmar antes de enviar: ${(await read($, confirmA)) ? 'sim' : 'não'} · conversa ocupada: ${(await read($, mainBusyA)) ? 'sim' : 'não'}`,
+    `tela conhecida (o Maestro pode segurar envios): ${uiKnown || bandRenders > 0 ? 'sim' : 'não'} · entrada: ${envKey}`,
+    `sessão ${sessionTag} · carga do mod ${LOAD} · diário: ${diagPath ?? 'sem arquivo'}`,
+    `modo: ${await read($, modeA)} · confirmar antes de enviar: ${(await read($, confirmA)) ? 'sim' : 'não'} · conversa ocupada: ${(await mainIsBusy($)) ? 'sim' : 'não'} · escolhas à espera de turno: ${(await read($, pendingA)).length}`,
     `tarefas: ${tasks.length} (${tasks.filter(isLive).length} em andamento) · ajudantes Haiku em andamento: ${helperOf.size}`,
     '',
     'últimos envios (origem, o que o Maestro fez):',
@@ -747,11 +835,39 @@ async function statusText($: $): Promise<string> {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    if (e.isInteractive || e.surface === 'terminal' || e.surface === 'desktop') uiKnown = true
+    if (e.isInteractive || e.surface) uiKnown = true
+    try {
+      sessionTag = (await $.session.id()).slice(0, 6)
+    } catch {
+      // sem id de sessão
+    }
+    let engineV = '?'
+    const entry = await $.env.get('CLAUDE_CODE_ENTRYPOINT').catch(() => undefined)
+    envKey = `${entry ?? 'sem-entrada'}|${e.isInteractive ? 'interativa' : 'sem-terminal'}`
+    engineV = await $.session
+      .version()
+      .then(v => v.version)
+      .catch(() => '?')
+    try {
+      // Esta sessão já mostrou tela antes da recarga, ou sessões abertas assim têm tela.
+      if (await read($, hasUiA)) uiKnown = true
+      const seen = ((await $.store.get('uiSeen')) ?? {}) as Record<string, boolean>
+      if (seen[envKey]) uiKnown = true
+    } catch {
+      // segue com o que a sessão informou
+    }
+    // Uma contenção que ficou do módulo anterior: a análise da Haiku se perdeu com ele.
+    const stale = await read($, heldA)
+    if (stale?.thinking) await update($, heldA, h => (h ? { ...h, thinking: false } : h))
+    diag(
+      $,
+      `session.start maestro ${VERSION} cc ${engineV} entrada ${envKey} superfície ${e.surface ?? 'nenhuma'} tela ${uiKnown ? 'sim' : 'não'}` +
+        ` segurada ${stale ? 'sim' : 'não'} pendentes ${(await read($, pendingA)).length} ocupada ${(await read($, mainBusyA)) ? 'sim' : 'não'}`,
+    )
     await $.command.register({
       name: 'maestro',
-      description: 'Recolhe ou abre a barra; "status" mostra o diagnóstico, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto',
-      argumentHint: '[status|confirmar|calibrar|relatorio]',
+      description: 'Recolhe ou abre a barra; "status" mostra o diagnóstico, "diario" o registro dos últimos envios e turnos, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto',
+      argumentHint: '[status|diario|confirmar|calibrar|relatorio]',
     })
     await $.command.register({
       name: 'maestro-run',
@@ -799,7 +915,7 @@ export const register: Register = on => {
           description:
             'Haiku 5.5 support agent (fast and cheap). Use it only when the user message carries the "[Maestro: apoio Haiku ligado]" note: delegate reading-heavy work to it (searching the codebase, reading many files or logs, querying Jira, Slack, databases or docs, summarizing). It never edits files.',
           prompt: HELPER_PROMPT,
-          model: 'claude-haiku-5-5',
+          model: 'haiku',
           effort: 'low',
           disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'Agent'],
         })
@@ -821,7 +937,8 @@ export const register: Register = on => {
             // Ainda sem contagem: começa quando a barra desenhou a mensagem; sem barra por
             // muito tempo (tela que nunca conectou), envia com a sugestão para não travar.
             if (heldShown === h.id) await update($, heldA, x => (x && x.id === h.id ? { ...x, secondsLeft: COUNTDOWN } : x))
-            else if ((await $.clock.now()) - heldSince > HELD_BLIND_MS) {
+            else if ((await $.clock.now()) - (h.since ?? 0) > HELD_BLIND_MS) {
+              diag($, 'segurada sem barra por 45 s: enviada com a sugestão')
               await fireHeld($, h.id)
               $.ui.toast('A barra do Maestro não apareceu; a tarefa seguiu com o modelo sugerido.', { timeoutMs: 8000 })
             }
@@ -900,7 +1017,8 @@ export const register: Register = on => {
 
   // Quando o app (ou outro cliente) se conecta, a barra é pedida de novo.
   on('session.attach', ($, e, next) => {
-    uiKnown = true
+    if (e.surface !== 'mobile') void markUi($, `cliente conectou (${e.surface})`)
+    else diag($, 'cliente conectou (mobile)')
     for (const ms of [200, 1500]) $.clock.after(ms, () => $.ui.invalidate('ui.render'))
     return next(e)
   })
@@ -916,6 +1034,17 @@ export const register: Register = on => {
   on('command.run', { command: 'maestro' }, async ($, e) => {
     const arg = e.args.trim()
     if (arg === 'status') return { text: await statusText($) }
+    if (arg === 'diario' || arg === 'diário') {
+      await diagChain
+      let log = ''
+      try {
+        if (diagPath) log = await $.fs.read(diagPath)
+      } catch {
+        // ainda sem diário
+      }
+      const rows = log.split('\n').filter(Boolean).slice(-40)
+      return { text: rows.length ? `Diário do Maestro (${diagPath}), últimas ${rows.length} linhas:\n\n${rows.map(r => `- ${r}`).join('\n')}` : 'Diário do Maestro: nada registrado ainda.' }
+    }
     if (arg === 'calibrar') return { text: await calibrate($) }
     if (arg === 'relatorio' || arg === 'relatório') return { text: await report($) }
     if (arg === 'confirmar') {
@@ -960,17 +1089,17 @@ export const register: Register = on => {
     // Só a parte escrita pela pessoa decide: os blocos do sistema anexados ficam de fora.
     const text = humanPart(e.text)
     if (!isPerson(kind, e.isMeta) || !text || text.startsWith('/') || e.command) {
-      logSubmit(kind, text || e.text.trim(), e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `outra origem (${kind})` : 'só aviso do sistema', extra)
+      logSubmit($, kind, text || e.text.trim(), e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `outra origem (${kind})` : 'só aviso do sistema', extra)
       return next(e)
     }
     // O app reenviou uma mensagem que o Maestro já está segurando ou acabou de enviar.
     const heldNow = await read($, heldA)
     if (heldNow && norm(heldNow.text) === norm(text)) {
-      logSubmit(kind, text, 'repetida: já está na barra, descartada', extra)
+      logSubmit($, kind, text, 'repetida: já está na barra, descartada', extra)
       return { drop: 'Maestro: esta mensagem já está na barra, aguardando sua confirmação.' }
     }
     if (isTaskText(text) && isRecentLaunch(text)) {
-      logSubmit(kind, text, 'repetida: enviada há pouco, descartada', extra)
+      logSubmit($, kind, text, 'repetida: enviada há pouco, descartada', extra)
       return { drop: 'Maestro: esta mensagem acabou de ser enviada; o reenvio foi ignorado. Para mandar de novo, mude o texto.' }
     }
     const stored = await read($, choiceA)
@@ -983,8 +1112,8 @@ export const register: Register = on => {
       const pick: Choice = s ? { ...stored, model: s.model, effort: s.effort, ultra: false, helper: s.helper } : stored
       await resetDraft($)
       const helper = pick.helper && canHelp(pick.model)
-      queueMain({ text, model: pick.model, effort: fitEffort(pick.model, pick.effort), ultra: false, helper, at: Date.now() })
-      logSubmit(kind, text, `anexo: direto com ${model(pick.model).name} ${fitEffort(pick.model, pick.effort)}`, extra)
+      await queueMain($, { text, model: pick.model, effort: fitEffort(pick.model, pick.effort), ultra: false, helper, at: Date.now() })
+      logSubmit($, kind, text, `anexo: direto com ${model(pick.model).name} ${fitEffort(pick.model, pick.effort)}`, extra)
       $.ui.toast(`Mensagem com anexo segue direto, com ${model(pick.model).name}, esforço ${fitEffort(pick.model, pick.effort)} (a sugestão).`, {
         timeoutMs: 5000,
       })
@@ -994,7 +1123,7 @@ export const register: Register = on => {
     // Respostas curtas seguem na conversa sem contenção. Com o modelo escolhido à mão na
     // barra, a escolha vale para elas (e para mensagens com anexo) também.
     if (!isTaskText(text) || hasAttachments) {
-      logSubmit(kind, text, stored.isOverride ? 'curta ou com anexo, com a escolha manual' : 'curta', extra)
+      logSubmit($, kind, text, stored.isOverride ? 'curta ou com anexo, com a escolha manual' : 'curta', extra)
       if (!stored.isOverride) return next(e)
       await resetDraft($)
       if (needsUltraChange(stored.ultra) && !hasAttachments) {
@@ -1002,7 +1131,7 @@ export const register: Register = on => {
         return { drop: 'Maestro: ajustando o Ultracode para esta mensagem.' }
       }
       const helper = stored.helper && canHelp(stored.model)
-      queueMain({
+      await queueMain($, {
         text,
         model: stored.model,
         effort: fitEffort(stored.model, stored.effort),
@@ -1024,6 +1153,7 @@ export const register: Register = on => {
     const band = confirmOn && !collapsed && !stored.isOverride ? await hasBand($) : false
     const gate = confirmOn && !collapsed && !stored.isOverride && band
     logSubmit(
+      $,
       kind,
       text,
       gate
@@ -1046,7 +1176,7 @@ export const register: Register = on => {
     const fresh = recommend(text)
     const choice: Choice =
       stored.isOverride || !fresh ? stored : { ...stored, model: fresh.model, effort: fresh.effort, ultra: false, helper: fresh.helper }
-    const route = resolveRoute(await read($, modeA), await read($, mainBusyA), choice.isolated)
+    const route = resolveRoute(await read($, modeA), await mainIsBusy($), choice.isolated)
     await resetDraft($)
     if (route === 'agent') {
       if (choice.ultra) ultraSkippedToast($, choice, fitEffort(choice.model, choice.effort))
@@ -1061,7 +1191,7 @@ export const register: Register = on => {
       return { drop: 'Maestro: ajustando o Ultracode para esta tarefa.' }
     }
     const helper = choice.helper && canHelp(choice.model)
-    queueMain({
+    await queueMain($, {
       text,
       model: choice.model,
       effort: fitEffort(choice.model, choice.effort),
@@ -1070,28 +1200,47 @@ export const register: Register = on => {
       at: Date.now(),
     })
     return next(helper ? { ...e, text: withNote(e.text, true) } : e)
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    // O hook falhou ou estourou o tempo: a mensagem segue (um mod quebrado nunca
+    // bloqueia um envio), e o diário guarda o motivo para a correção.
+    diag($, `ERRO no envio (${next.called ? 'depois' : 'antes'} de passar adiante): ${errText(next.error)} "${clip(e.text, 40)}"`)
+    return next(e)
+  })
 
   on('turn.start', async ($, e, next) => {
+    if (e.agentId) return next(e)
     await update($, mainBusyA, () => true)
+    await update($, beatA, () => Date.now())
     turnText.set(e.turnId, e.text)
     // A escolha pendente casa com a parte escrita pela pessoa, sem os blocos do sistema.
     const human = humanPart(e.text)
-    const p = human ? takeMain(human) : undefined
+    const p = human ? await takeMain($, human) : undefined
+    diag(
+      $,
+      `turno ${e.turnId.slice(0, 6)} começa: ${p ? `escolha ${p.model}/${p.effort}` : `sem escolha (segue o modelo da sessão; à espera: ${(await read($, pendingA)).length})`} "${clip(human || e.text, 40)}"`,
+    )
     if (p) {
-      turnChoice.set(e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra, helper: p.helper })
+      await setTurn($, e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra, helper: p.helper, at: Date.now() })
       await update($, lastRunA, () => ({ model: p.model, effort: p.effort, ultra: p.ultra, isLive: true }) as LastRun)
       $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.effort}${p.ultra ? ' com Ultracode' : ''}${p.helper ? ', com apoio Haiku' : ''}`, {
         timeoutMs: 3000,
       })
     }
     return next(e)
+  }).catch(($, e, next) => {
+    diag($, `ERRO no começo do turno: ${errText(next.error)}`)
+    return next(e)
   })
 
   on('turn.step', async function* ($, e, next) {
     if (e.agentId) return yield* next(e)
-    const c = turnChoice.get(e.turnId)
-    const ev = c ? { ...e, model: model(c.model).fullId, effort: c.effort } : e
+    const c = await getTurn($, e.turnId)
+    // Pelo alias da família, que o Claude Code resolve para a versão mais nova do modelo.
+    const ev = c ? { ...e, model: c.model, effort: c.effort } : e
+    if (e.index === 0) {
+      diag($, `turno ${e.turnId.slice(0, 6)} passo 0: sessão pediu ${e.model}/${e.effort ?? 'sem esforço'}, vai com ${ev.model}/${ev.effort ?? 'sem esforço'}`)
+      void update($, beatA, () => Date.now()).catch(() => undefined)
+    } else if (e.index % 5 === 0) void update($, beatA, () => Date.now()).catch(() => undefined)
     if (e.index === 0) {
       try {
         await registerMainTask($, e.turnId, c ? c.model : family(e.model), c ? c.effort : e.effort, c?.ultra ?? false, c?.helper ?? false)
@@ -1192,9 +1341,10 @@ export const register: Register = on => {
         return next(e)
       }
       if (!aid) {
-        const c = turnChoice.get(e.turnId)
-        turnChoice.delete(e.turnId)
+        const c = await getTurn($, e.turnId)
+        await endTurn($, e.turnId)
         turnText.delete(e.turnId)
+        diag($, `turno ${e.turnId.slice(0, 6)} termina: ${e.reason}`)
         await update($, mainBusyA, () => false)
         const id = `main-${e.turnId}`
         const status: Task['status'] = e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'error'
@@ -1301,6 +1451,7 @@ export const register: Register = on => {
   // No desktop o texto não trunca sozinho: todo texto é cortado aqui, pela largura.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     bandRenders += 1
+    if (!uiMarked && e.surface !== 'mobile') void markUi($, `barra desenhada (${e.surface}, ${e.props.bodyColumns} colunas)`)
     lastBand = { surface: e.surface, maxRows: e.props.maxRows, cols: e.props.bodyColumns, at: Date.now() }
     if (e.props.hasSurvey) return next(e)
 
@@ -1321,7 +1472,7 @@ export const register: Register = on => {
     const collapsed = await read($, collapsedA)
     const mode = await read($, modeA)
     const confirm = await read($, confirmA)
-    const mainBusy = await read($, mainBusyA)
+    const mainBusy = (await read($, mainBusyA)) && Date.now() - (await read($, beatA)) < BEAT_STALE_MS
     const draft = await read($, draftA)
     const suggestion: Suggestion | null = await read($, suggestionA)
     const choice: Choice = await read($, choiceA)
