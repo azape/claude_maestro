@@ -51,7 +51,7 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 
 ### Outros controles
 
-- **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio.
+- **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio, só na sessão atual.
 - **Recolher** ou `/maestro`: esconde e mostra a barra.
 - `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável, últimos envios).
 - `/maestro diario`: as últimas 40 linhas do diário de diagnóstico. O Maestro registra num arquivo local (`~/.azape/maestro-diag.log`, ou `~/.claude/maestro-diag.log` se a pasta não existir; últimas 800 linhas) cada abertura de sessão, cada envio (origem, decisão e os 40 primeiros caracteres da mensagem), cada turno (modelo que a sessão pediu e modelo que foi usado) e cada erro de hook. Serve para entender por que uma mensagem passou sem contenção ou rodou em outro modelo. Nada sai da sua máquina.
@@ -65,7 +65,7 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 - **Na conversa**, modelo e esforço são trocados só nas requisições daquele turno (hook `turn.step`). O modelo padrão da sessão não muda. O modelo é pedido pelo alias da família (`haiku`, `sonnet`, `opus`, `fable`), que o Claude Code resolve para a versão mais nova; por isso um lançamento como o Fable 5.2 vale sem mexer no mod (o catálogo em `hooks/models.ts` só dá nome e preço).
 - As escolhas à espera do turno ficam no estado da sessão, então sobrevivem a uma recarga do mod. No app desktop a sessão abre sem tela; depois que a barra aparece uma vez, o Maestro passa a segurar já a primeira mensagem das sessões novas abertas do mesmo jeito. Se a barra não aparecer em 45 segundos, a tarefa segue com a sugestão.
 - **Agente paralelo** usa tipos `maestro:<modelo>-<esforço>[-wt]`, registrados ao abrir a sessão e escondidos do modelo principal. Os agentes herdam o modo de permissão da sessão e leem o CLAUDE.md e o AGENTS.md do repositório.
-- Destino e confirmação ficam salvos entre sessões.
+- O destino fica salvo entre sessões. A contenção antes do envio sempre começa ligada; desligá-la vale só para a sessão.
 
 ## Instalar
 

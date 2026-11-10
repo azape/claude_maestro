@@ -11,7 +11,7 @@ import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive,
 
 type $ = EngineInterface
 
-const VERSION = '0.8.0'
+const VERSION = '0.8.1'
 const COUNTDOWN = 15
 
 const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
@@ -573,7 +573,8 @@ async function setMode($: $, mode: Mode) {
 
 async function setConfirm($: $, enabled: boolean) {
   await update($, confirmA, () => enabled)
-  await $.store.set('confirm', enabled)
+  diag($, `confirmar envio ${enabled ? 'ligado' : 'DESLIGADO'}`)
+  if (!enabled) $.ui.toast('Contenção desligada só nesta sessão: as mensagens vão direto, sem a contagem. Na próxima sessão volta ligada.', { timeoutMs: 8000 })
 }
 
 // Só segura o envio onde existe barra para confirmar. Em modo sem tela (claude -p,
@@ -877,8 +878,13 @@ export const register: Register = on => {
 
     const savedMode = await $.store.get('mode')
     if (savedMode === 'auto' || savedMode === 'here' || savedMode === 'agent') await update($, modeA, () => savedMode)
-    const savedConfirm = await $.store.get('confirm')
-    if (typeof savedConfirm === 'boolean') await update($, confirmA, () => savedConfirm)
+    // A contenção sempre começa ligada. Antes o "desligado" ficava gravado para sempre: um
+    // clique sem querer em "Confirmar envio" fazia toda sessão nova passar sem contenção.
+    await update($, confirmA, () => true)
+    if ((await $.store.get('confirm')) === false) {
+      await $.store.set('confirm', true)
+      diag($, 'contenção estava desligada de uma sessão anterior: religada')
+    }
     try {
       const settings = (await $.settings.read()) as Record<string, unknown>
       if (settings.ultracode === true) sessionUltra = true

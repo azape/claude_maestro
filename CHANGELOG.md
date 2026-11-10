@@ -2,6 +2,10 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.8.1
+
+- **Causa encontrada: a contenção estava desligada, e o "desligado" ficava gravado para sempre.** O diário da 0.8.0 mostrou, nas duas mensagens de uma sessão nova, "direto: confirmação desligada". O botão "Confirmar envio" (ou `/maestro confirmar`) gravava a escolha entre sessões; um clique sem querer fazia toda sessão nova passar sem a contagem, com o modelo da sua última escolha na barra. Agora a contenção sempre começa ligada em cada sessão, desligá-la vale só para a sessão atual e avisa com um aviso na tela.
+
 ## 0.8.0
 
 Fable 5.2 e uma revisão do caminho da mensagem até o modelo, depois de ler a interface de mods do Claude Code 2.1.321.
