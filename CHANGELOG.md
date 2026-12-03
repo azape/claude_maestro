@@ -2,6 +2,18 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.10.0
+
+Ajustes pedidos pela validação do diretório de plugins da Anthropic.
+
+- **Nome exibido: Azape Maestro.** "Maestro" coincidia com um conector já listado e lembrava o publisher "MaestroLabs". O nome técnico continua `azape-maestro`, e os comandos continuam `/maestro`.
+- **Diário de diagnóstico sai do arquivo e vai para o armazenamento do plugin.** O Maestro não grava mais `~/.azape/maestro-diag.log` nem lê `HOME` e `CLAUDE_CODE_ENTRYPOINT`. As mesmas 800 linhas ficam no armazenamento do Claude Code para o plugin, e `/maestro diario` continua mostrando as últimas 40. Quem usava o arquivo: ele não é mais atualizado e pode ser apagado.
+- **A tela lembrada de sessões anteriores vale só para mensagens digitadas.** Antes, o Maestro guardava a tela por ponto de entrada (lido de `CLAUDE_CODE_ENTRYPOINT`). Agora a lembrança vale só para mensagens vindas do campo de mensagem; envios de scripts e do `claude -p` nunca são segurados. O efeito no app desktop é o mesmo: a primeira mensagem de uma sessão nova continua segurada.
+- **Código escrito como a validação do diretório lê:** os cartões do app desktop usam `h('Client', { module: './cards.tsx' })`, o tipo da interface do motor deixou de se chamar `$`, e o contrato de estado foi para `types/state.d.ts`, autocontido. O campo `network` saiu do `plugin.json`.
+- **README em inglês e português com a seção "O que o mod faz dentro do Claude Code":** a mensagem segurada e reenviada, a troca de modelo por turno, o único comando que roda (`/effort ultracode`), o que vai para os agentes, as duas ferramentas que chama e quando, e o que lê.
+- O `scripts/build-zip.sh` saiu; o workflow monta o zip com a lista explícita de arquivos.
+- A guarda das branches `main` e `staging` passou a usar `pull_request`, porque o GitHub bloqueia `pull_request_target` por padrão em repositório público.
+
 ## 0.9.0
 
 Preparação para o diretório de plugins da Anthropic.

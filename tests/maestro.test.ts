@@ -31,7 +31,9 @@ function engine(on: Parameters<Parameters<typeof test>[1]>[1]) {
   on('agent.register', () => ({ value: 'ok' }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
   on('agent.list', () => ({ value: [] }))
-  on('settings.read', () => ({ value: {} }))
+  on('settings.read', ($, e, next) => {
+    return next(e)
+  })
 }
 
 const ORDER = ['haiku', 'sonnet', 'opus', 'fable']
@@ -995,17 +997,18 @@ test('sessão retomada: o modelo escolhido à mão vale mesmo com bloco do siste
   await ui.unmount()
 })
 
-test('app sem tela ao abrir: depois de ver a tela uma vez, a primeira mensagem de uma sessão nova já é segurada', async ($, on) => {
-  // Uma sessão anterior, aberta do mesmo jeito, mostrou a barra.
-  mock.store(on, { uiSeen: { 'claude-desktop|sem-terminal': true } })
-  mock.env(on, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
+test('app sem tela ao abrir: depois de ver a tela uma vez, a primeira mensagem digitada numa sessão nova já é segurada', async ($, on) => {
+  // Uma sessão anterior mostrou a barra.
+  mock.store(on, { uiSeen: { tela: true } })
   const clock = mock.clock(on)
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: 'ok' }))
   on('agent.register', () => ({ value: 'ok' }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
   on('agent.list', () => ({ value: [] }))
-  on('settings.read', () => ({ value: {} }))
+  on('settings.read', ($, e, next) => {
+    return next(e)
+  })
   on('session.surfaces', () => ({ value: [] }))
   on('ui.toast', () => ({ value: undefined }))
   on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
@@ -1016,9 +1019,15 @@ test('app sem tela ao abrir: depois de ver a tela uma vez, a primeira mensagem d
   })
   // Sessão nova no app: sem superfície ainda e sem terminal.
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: false })
-  const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
-  expect(r.drop).toMatch(/Maestro/)
-  expect(seen).toEqual([])
+  // Um script (claude -p, SDK) segue direto: a tela lembrada vale só para o campo de mensagem.
+  const pending = $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.advance(4000)
+  const viaScript = await pending
+  expect(viaScript.drop).toBeUndefined()
+  expect(seen).toEqual([REFACTOR])
+  const typed = await $.prompt.submit({ text: `${REFACTOR} de novo`, origin: { kind: 'composer' }, wait: false } as never)
+  expect(typed.drop).toMatch(/Maestro/)
+  expect(seen).toEqual([REFACTOR])
   await clock.settle()
 })
 
