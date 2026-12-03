@@ -1,4 +1,4 @@
-import type { Effort, ModelId, Suggestion } from '../types'
+import type { Duet, Effort, ModelId, Suggestion } from '../types'
 import { MODELS, canHelp, fitEffort } from './models'
 
 type Rule = { re: RegExp; d: number; why: string }
@@ -136,7 +136,21 @@ export function recommend(text: string): Suggestion | null {
     confidence: hits.length === 0 ? 'baixa' : 'alta',
     source: 'heuristica',
     helper: helperFor(band.model, t, files.length),
+    duet: duetFor(band.model, capAuto(band.model, fitEffort(band.model, band.effort))),
   }
+}
+
+// Dueto: a partir do modelo que faria a tarefa inteira, quem planeja e quem executa.
+// O plano fica com o modelo mais forte, com mais esforço; a execução, guiada pelo plano,
+// desce um degrau. Tarefa simples (Haiku, ou Sonnet em low) roda direto, sem plano.
+export function duetFor(id: ModelId, effort: Effort): Duet {
+  if (id === 'haiku') return { plan: { model: 'haiku', effort }, exec: { model: 'haiku', effort }, single: true }
+  if (id === 'sonnet') {
+    if (effort === 'low') return { plan: { model: 'sonnet', effort }, exec: { model: 'sonnet', effort }, single: true }
+    return { plan: { model: 'opus', effort: 'medium' }, exec: { model: 'sonnet', effort: 'medium' }, single: false }
+  }
+  if (id === 'opus') return { plan: { model: 'opus', effort: 'high' }, exec: { model: 'sonnet', effort: 'medium' }, single: false }
+  return { plan: { model: 'fable', effort: 'medium' }, exec: { model: 'opus', effort: 'medium' }, single: false }
 }
 
 // Aderência de cada modelo a uma pontuação de dificuldade (0 a 100).
@@ -163,7 +177,8 @@ Esforços: low, medium, high, xhigh, max. Escolha o menor que resolve bem. Para 
 Considere se a tarefa mexe em código, usa ferramentas externas (Jira, Slack, e-mail) em vários passos, ou é só leitura e resumo.
 Avalie a tarefa inteira, não a última frase: escolha pelo passo mais difícil do pedido principal. Passos de acabamento no fim (listar arquivos, resumir o que mudou, conferir testes, "tenha cuidado com X") não reduzem a complexidade da tarefa.
 Apoio: com sonnet, opus ou fable, o modelo pode delegar a um ajudante haiku as leituras, buscas, consultas e resumos de volume (muitos arquivos, logs, tickets, documentação, histórico), ficando só com o raciocínio e as edições. Use "apoio": true quando a tarefa exige bastante leitura ou consulta antes de decidir; false quando é focada (poucos arquivos já conhecidos) ou quando o modelo escolhido é haiku.
-Responda SOMENTE com JSON: {"model":"...","effort":"...","apoio":true ou false,"reason":"uma frase curta em português"}
+Duas fases (opcional): se a tarefa ganha com um plano antes de mexer no código, indique também quem planeja e quem executa. O plano fica com o modelo mais forte (pode usar high); a execução, guiada pelo plano, com um modelo mais barato. Tarefa simples não precisa de plano: use "plano": null.
+Responda SOMENTE com JSON: {"model":"...","effort":"...","apoio":true ou false,"plano":{"model":"...","effort":"..."} ou null,"execucao":{"model":"...","effort":"..."} ou null,"reason":"uma frase curta em português"}
 
 Tarefa:
 ${task.length > 10000 ? `${task.slice(0, 8000)}\n[...]\n${task.slice(-2000)}` : task}`
@@ -172,13 +187,25 @@ export function parseAi(text: string, base: Suggestion): Suggestion | null {
   const m = text.match(/\{[\s\S]*\}/)
   if (!m) return null
   try {
-    const j = JSON.parse(m[0]) as { model?: string; effort?: string; apoio?: unknown; reason?: string }
+    const j = JSON.parse(m[0]) as { model?: string; effort?: string; apoio?: unknown; reason?: string; plano?: unknown; execucao?: unknown }
     const name = String(j.model ?? '').toLowerCase()
     const id = IDS.find(x => name === x || name.includes(x))
     const ef = EFFORTS.find(x => x === String(j.effort ?? '').toLowerCase())
     if (!id || !ef) return null
     const effort = capAuto(id, fitEffort(id, ef))
     const score = scoreFor(id, fitEffort(id, ef))
+    // As duas fases da Haiku, quando vierem bem formadas; senão, a regra local.
+    const phase = (v: unknown) => {
+      if (!v || typeof v !== 'object') return null
+      const o = v as { model?: unknown; effort?: unknown }
+      const pm = IDS.find(x => String(o.model ?? '').toLowerCase().includes(x))
+      const pe = EFFORTS.find(x => x === String(o.effort ?? '').toLowerCase())
+      return pm && pe ? { model: pm, effort: fitEffort(pm, pe) } : null
+    }
+    const local = duetFor(id, effort)
+    const pl = phase(j.plano)
+    const ex = phase(j.execucao)
+    const duet: Duet = j.plano === null ? { ...local, exec: { model: id, effort }, plan: { model: id, effort }, single: true } : pl ? { plan: pl, exec: ex ?? local.exec, single: false } : local
     return {
       ...base,
       model: id,
@@ -190,6 +217,7 @@ export function parseAi(text: string, base: Suggestion): Suggestion | null {
       source: 'haiku',
       // Sem o campo, vale a heurística para o modelo que a Haiku escolheu.
       helper: canHelp(id) && (typeof j.apoio === 'boolean' ? j.apoio : helperFor(id, base.reasons.join(' '))),
+      duet,
     }
   } catch {
     return null

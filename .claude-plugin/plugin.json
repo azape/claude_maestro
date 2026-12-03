@@ -1,7 +1,7 @@
 {
   "name": "azape-maestro",
   "displayName": "Azape Maestro",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Pick the model and effort for each task, confirm before it runs, dispatch parallel agents and follow their cost and progress, all from a band above the prompt.",
   "types": "./types/state.d.ts",
   "author": {
