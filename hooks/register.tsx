@@ -1743,7 +1743,7 @@ export const register: Register = on => {
   // No desktop o texto não trunca sozinho: todo texto é cortado aqui, pela largura.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     bandRenders += 1
-    if (!uiMarked && e.surface !== 'mobile') void markUi($, `barra desenhada (${e.surface}, ${e.props.bodyColumns} colunas)`)
+    if (!uiMarked && e.surface !== 'mobile') void markUi($, `barra desenhada (${e.surface}, ${e.props.bodyColumns} colunas, ${e.props.maxRows} linhas)`)
     lastBand = { surface: e.surface, maxRows: e.props.maxRows, cols: e.props.bodyColumns, at: Date.now() }
     if (e.props.hasSurvey) return next(e)
 
@@ -2197,7 +2197,12 @@ export const register: Register = on => {
     // A sugestão para a fase que a barra está ajustando.
     const sugModel: ModelId | undefined = !suggestion ? undefined : editPlan ? suggestion.duet?.plan.model : duo ? (suggestion.duet?.exec.model ?? suggestion.model) : suggestion.model
 
-    const full = rowsMax >= 11 && cols >= 64
+    // Clássico: os cartões entram quando cabe tudo, já contando um envio em espera (11 linhas).
+    // Dueto: o contorno e a linha de fases comem altura, então os cartões entram sempre que
+    // cabem agora; se um envio em espera não couber junto, eles dão lugar à linha de modelos
+    // só enquanto a espera dura.
+    const needFull = duo ? 2 + (isDesktop ? 2 : 4) + 2 + (held ? (isDesktop ? 3 : 4) : 0) : 11
+    const full = rowsMax >= needFull && cols >= 64
     const wide = cols >= 112
 
     // Onde a tarefa roda: rótulo claro e uma frase dizendo o que acontece.
@@ -2362,8 +2367,10 @@ export const register: Register = on => {
         {/* cabeçalho: marca e estado */}
         <Box flexDirection="row" gap={2} alignItems="center">
           <Text color={brandColor} bold>{brand}</Text>
-          <Text dimColor>{fit(status, statusCells)}</Text>
-          <Box flexGrow={1} />
+          {/* No desktop o texto é proporcional: a linha corta sozinha na borda, sem estimativa. */}
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            <Text dimColor wrap="truncate-end">{isDesktop ? status : fit(status, statusCells)}</Text>
+          </Box>
           {/* Dueto: um modelo planeja, outro executa o plano */}
           <Button key="dueto" label={duetoLabel} variant={duo ? 'primary' : undefined} dimColor={!duo} onPress={() => toggleDueto($)} />
           {wide && (
@@ -2454,8 +2461,12 @@ export const register: Register = on => {
             {MODELS.map(card)}
           </Box>
         ) : (
-          <Box flexDirection="row" gap={2} alignItems="center" marginTop={duo ? 0 : gapCards}>
-            {!narrow && <Text dimColor>Modelo</Text>}
+          <Box flexDirection="row" gap={2} alignItems="center" marginTop={duo ? gapEffort : gapCards}>
+            {!tiny && (
+              <Box width={9}>
+                <Text dimColor>Modelo</Text>
+              </Box>
+            )}
             <Box flexDirection="row" gap={1} alignItems="center">
               {MODELS.map(m => (
                 <Box key={`mm-${m.id}`} flexDirection="row" alignItems="center">
@@ -2522,13 +2533,14 @@ export const register: Register = on => {
             {modeButton('here')}
             {modeButton('agent')}
           </Box>
-          {!narrow && <Text dimColor>
-            {isDesktop
-              ? // texto proporcional: cabem cerca de 1,25 letra por célula
-                clip(modeHint, Math.max(8, Math.floor((cols - 2 - 11 - 39 - 12 - 2) * 1.25)))
-              : fit(modeHint, cols - 2 - 9 - 48 - 14 - 6)}
-          </Text>}
-          <Box flexGrow={1} />
+          {/* a dica ocupa o que sobra e corta na borda, sem quebrar em duas linhas */}
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            {!narrow && (
+              <Text dimColor wrap="truncate-end">
+                {isDesktop ? modeHint : fit(modeHint, cols - 2 - 9 - 48 - 14 - 6)}
+              </Text>
+            )}
+          </Box>
           {/* Worktree: sempre visível; ligado, a tarefa vai como agente paralelo numa cópia do repositório */}
           <Button
             key="iso"

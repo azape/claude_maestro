@@ -1309,3 +1309,19 @@ test('larguras: rótulos encurtam abaixo de 84 colunas e viram ícones abaixo de
     await ui.unmount()
   }
 })
+
+test('Dueto em janela baixa: os cartões continuam; a dica e o estado cortam na borda, sem quebrar linha', async ($, on) => {
+  engine(on)
+  for (const rows of [12, 10]) {
+    const b = BAND(rows)
+    const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...b, props: { ...b.props, bodyColumns: 89 } })
+    await ui.press({ key: 'dueto' })
+    expect(await ui.find({ type: 'Client' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Modelo' })).toBeUndefined()
+    const hint = await ui.find({ type: 'Text', text: 'Livre: aqui. Ocupada: em paralelo.' })
+    expect(hint?.props.wrap).toBe('truncate-end')
+    expect((await ui.find({ type: 'Text', text: /^Envie a tarefa no campo abaixo/ }))?.props.wrap).toBe('truncate-end')
+    await ui.press({ key: 'dueto' })
+    await ui.unmount()
+  }
+})
