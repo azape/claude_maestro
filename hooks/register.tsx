@@ -11,12 +11,15 @@ import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive,
 
 type $ = EngineInterface
 
-const VERSION = '0.8.2'
+const VERSION = '0.9.0'
 const COUNTDOWN = 15
 
-const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
-const suggestionA = atom({ plugin: 'maestro', key: 'suggestion' } as const, null)
-const choiceA = atom({ plugin: 'maestro', key: 'choice' } as const, {
+// Nome do plugin: chave do estado, prefixo dos tipos de agente e origem das mensagens.
+const PLUGIN = 'azape-maestro'
+const AGENT = `${PLUGIN}:`
+const draftA = atom({ plugin: 'azape-maestro', key: 'draft' } as const, '')
+const suggestionA = atom({ plugin: 'azape-maestro', key: 'suggestion' } as const, null)
+const choiceA = atom({ plugin: 'azape-maestro', key: 'choice' } as const, {
   model: 'sonnet',
   effort: 'medium',
   ultra: false,
@@ -24,24 +27,24 @@ const choiceA = atom({ plugin: 'maestro', key: 'choice' } as const, {
   isolated: false,
   helper: false,
 })
-const tasksA = atom({ plugin: 'maestro', key: 'tasks' } as const, [])
-const viewA = atom({ plugin: 'maestro', key: 'view' } as const, '')
-const nowA = atom({ plugin: 'maestro', key: 'now' } as const, 0)
-const aiBusyA = atom({ plugin: 'maestro', key: 'aiBusy' } as const, false)
-const modeA = atom({ plugin: 'maestro', key: 'mode' } as const, 'auto')
-const collapsedA = atom({ plugin: 'maestro', key: 'collapsed' } as const, false)
-const lastRunA = atom({ plugin: 'maestro', key: 'lastRun' } as const, null)
-const heldA = atom({ plugin: 'maestro', key: 'held' } as const, null)
-const confirmA = atom({ plugin: 'maestro', key: 'confirm' } as const, true)
-const mainBusyA = atom({ plugin: 'maestro', key: 'mainBusy' } as const, false)
+const tasksA = atom({ plugin: 'azape-maestro', key: 'tasks' } as const, [])
+const viewA = atom({ plugin: 'azape-maestro', key: 'view' } as const, '')
+const nowA = atom({ plugin: 'azape-maestro', key: 'now' } as const, 0)
+const aiBusyA = atom({ plugin: 'azape-maestro', key: 'aiBusy' } as const, false)
+const modeA = atom({ plugin: 'azape-maestro', key: 'mode' } as const, 'auto')
+const collapsedA = atom({ plugin: 'azape-maestro', key: 'collapsed' } as const, false)
+const lastRunA = atom({ plugin: 'azape-maestro', key: 'lastRun' } as const, null)
+const heldA = atom({ plugin: 'azape-maestro', key: 'held' } as const, null)
+const confirmA = atom({ plugin: 'azape-maestro', key: 'confirm' } as const, true)
+const mainBusyA = atom({ plugin: 'azape-maestro', key: 'mainBusy' } as const, false)
 // O que precisa sobreviver a uma recarga do mod (o motor recarrega o módulo quando o
 // processo de hooks reinicia, e as variáveis do módulo voltam ao zero): as escolhas à
 // espera do turno, as escolhas dos turnos em andamento, o último sinal de vida da
 // conversa e se esta sessão já mostrou alguma tela.
-const pendingA = atom({ plugin: 'maestro', key: 'pending' } as const, [])
-const turnsA = atom({ plugin: 'maestro', key: 'turns' } as const, {})
-const beatA = atom({ plugin: 'maestro', key: 'beat' } as const, 0)
-const hasUiA = atom({ plugin: 'maestro', key: 'hasUi' } as const, false)
+const pendingA = atom({ plugin: 'azape-maestro', key: 'pending' } as const, [])
+const turnsA = atom({ plugin: 'azape-maestro', key: 'turns' } as const, {})
+const beatA = atom({ plugin: 'azape-maestro', key: 'beat' } as const, 0)
+const hasUiA = atom({ plugin: 'azape-maestro', key: 'hasUi' } as const, false)
 
 // ── Diário de diagnóstico ───────────────────────────────────────────────
 // Cada carga do módulo ganha uma marca; no diário, uma marca nova no meio de uma sessão
@@ -96,7 +99,7 @@ Return a compact, factual report: what you found, with file paths and line numbe
 // Nota que acompanha a tarefa quando o Apoio Haiku está ligado. Na conversa, a linha
 // da mensagem aparece sem ela (o modelo a lê; você não precisa vê-la).
 const NOTE_MARK = '[Maestro: apoio Haiku ligado]'
-const HELPER_NOTE = `${NOTE_MARK} Delegue ao agente maestro:${HELPER_TYPE} (Haiku 5.5, rápido e barato) o trabalho de leitura em volume: varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, e resumir o que encontrar. Pode chamar vários em paralelo, cada um com um recorte claro. Fique com o raciocínio, as decisões e as edições, e confira você mesmo os achados críticos antes de agir. Se a ferramenta de agentes não estiver disponível, siga sozinho.`
+const HELPER_NOTE = `${NOTE_MARK} Delegue ao agente ${AGENT}${HELPER_TYPE} (Haiku 5.5, rápido e barato) o trabalho de leitura em volume: varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, e resumir o que encontrar. Pode chamar vários em paralelo, cada um com um recorte claro. Fique com o raciocínio, as decisões e as edições, e confira você mesmo os achados críticos antes de agir. Se a ferramenta de agentes não estiver disponível, siga sozinho.`
 const withNote = (text: string, helper: boolean) => (helper ? `${text}\n\n${HELPER_NOTE}` : text)
 const stripNote = (text: string) => {
   const i = text.indexOf(NOTE_MARK)
@@ -290,7 +293,7 @@ async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void
     const r = await $.agent.spawn({
       prompt: withNote(prompt, helper),
       description: clip(task.title, 40),
-      subagentType: `maestro:${agentType(choice.model, effort, choice.isolated)}`,
+      subagentType: `${AGENT}${agentType(choice.model, effort, choice.isolated)}`,
     })
     if (r.deny !== undefined) {
       await patchTask($, task.id, t => ({ ...t, status: 'error', error: r.deny, endedAt: Date.now() }))
@@ -1032,10 +1035,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Os tipos maestro:* são da barra e o modelo principal não os vê, exceto o ajudante
+  // Os tipos azape-maestro:* são da barra e o modelo principal não os vê, exceto o ajudante
   // do Apoio Haiku, que ele chama quando a tarefa traz a nota do Maestro.
   on('agent.offer', ($, e, next) =>
-    e.agent.startsWith('maestro:') && e.agent !== `maestro:${HELPER_TYPE}` ? { isOffered: false } : next(e),
+    e.agent.startsWith(AGENT) && e.agent !== `${AGENT}${HELPER_TYPE}` ? { isOffered: false } : next(e),
   ).catch(
     ($, e, next) => next(e),
   )
@@ -1262,7 +1265,7 @@ export const register: Register = on => {
 
   // O modelo principal chamou o ajudante do Apoio Haiku: liga o ajudante à tarefa.
   on('agent.spawn', async ($, e, next) => {
-    if (e.subagentType !== `maestro:${HELPER_TYPE}`) return next(e)
+    if (e.subagentType !== `${AGENT}${HELPER_TYPE}`) return next(e)
     const tasks = await read($, tasksA)
     const parent = e.parentAgentId ? tasks.find(t => t.agentId === e.parentAgentId) : tasks.find(t => t.id === currentMain)
     const res = await next(e)
@@ -1436,7 +1439,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     const origin = e.props.origin as { kind?: string; name?: string }
-    if (origin.kind === 'plugin' && origin.name === 'maestro' && e.props.text.trim().startsWith('/effort')) {
+    if (origin.kind === 'plugin' && origin.name === PLUGIN && e.props.text.trim().startsWith('/effort')) {
       const { Box } = $.ui.resolve(e)
       return <Box />
     }

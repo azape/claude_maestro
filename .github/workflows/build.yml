@@ -34,8 +34,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: maestro-${{ steps.v.outputs.version }}
-          path: dist/maestro-${{ steps.v.outputs.version }}.zip
+          name: azape-maestro-${{ steps.v.outputs.version }}
+          path: dist/azape-maestro-${{ steps.v.outputs.version }}.zip
 
       - name: Publicar a Release (só em tag)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -44,4 +44,4 @@ jobs:
         run: |
           v='${{ steps.v.outputs.version }}'
           awk -v v="## ${v}" '$0==v{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
-          gh release create "v${v}" "dist/maestro-${v}.zip" --title "Maestro ${v}" --notes-file notes.md
+          gh release create "v${v}" "dist/azape-maestro-${v}.zip" --title "Maestro ${v}" --notes-file notes.md
