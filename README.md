@@ -169,13 +169,9 @@ The model catalog, with names, ids and prices, is in `hooks/models.ts`; the loca
 GitHub Actions builds the zip on its own (`.github/workflows/build.yml`):
 
 - On every push to `main` and on pull requests, the workflow checks that `CHANGELOG.md` has the version in `plugin.json` and builds `azape-maestro-X.Y.Z.zip` as a run artifact.
-- When a `vX.Y.Z` tag is pushed, the workflow checks that the tag matches `plugin.json`, builds the zip and attaches it to a GitHub Release, with notes taken from the CHANGELOG.
+- On every push to `main`, if the version in `plugin.json` has no release yet, the workflow creates the `vX.Y.Z` tag and a GitHub Release with the zip attached and notes taken from the CHANGELOG. Promoting a new version to `main` is all it takes to publish it.
 
-To release: bump the version in `.claude-plugin/plugin.json` and in the `VERSION` constant in `hooks/register.tsx`, and write the entry in `CHANGELOG.md`. Changes move up by pull request in the order task branch, `desenv`, `staging` and `main`. On `main`, create the tag:
-
-```
-git tag vX.Y.Z && git push origin vX.Y.Z
-```
+To release: bump the version in `.claude-plugin/plugin.json` and in the `VERSION` constant in `hooks/register.tsx`, and write the entry in `CHANGELOG.md`. Changes move up by pull request in the order task branch, `desenv`, `staging` and `main`. When the new version reaches `main`, the release is published automatically.
 
 In Anthropic's plugin directory, the listing follows `main`: after the first release, each new version is checked by the directory and goes live according to the publish setting in the portal.
 

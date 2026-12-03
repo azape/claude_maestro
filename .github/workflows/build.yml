@@ -37,11 +37,22 @@ jobs:
           name: azape-maestro-${{ steps.v.outputs.version }}
           path: dist/azape-maestro-${{ steps.v.outputs.version }}.zip
 
-      - name: Publicar a Release (só em tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publicar a Release
+        # Na main, cada versão nova do plugin.json vira uma Release com tag vX.Y.Z,
+        # sem precisar criar a tag à mão. Uma tag enviada à mão também publica.
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v='${{ steps.v.outputs.version }}'
+          zip="dist/azape-maestro-${v}.zip"
+          if gh release view "v${v}" >/dev/null 2>&1; then
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              gh release upload "v${v}" "$zip" --clobber
+            else
+              echo "A Release v${v} já existe: nada a publicar."
+            fi
+            exit 0
+          fi
           awk -v v="## ${v}" '$0==v{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
-          gh release create "v${v}" "dist/azape-maestro-${v}.zip" --title "Maestro ${v}" --notes-file notes.md
+          gh release create "v${v}" "$zip" --target "$GITHUB_SHA" --title "Maestro ${v}" --notes-file notes.md
