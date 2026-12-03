@@ -1327,3 +1327,23 @@ test('Dueto em janela baixa: os cartões continuam; a dica e o estado cortam na 
     await ui.unmount()
   }
 })
+
+test('respiro entre as linhas no desktop: linhas de botões vizinhas nunca encostam', async ($, on) => {
+  engine(on)
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND(12) })
+  const top = async (key: string) => (await ui.find({ key }))?.props.marginTop
+  // clássico: cartões acima do esforço (uma unidade basta); esforço e "Rodar em" são duas linhas de botões
+  expect(await top('row-effort')).toBe(1)
+  expect(await top('row-mode')).toBe(2)
+  await ui.press({ key: 'dueto' })
+  // Dueto: cabeçalho e fases também são duas linhas de botões
+  expect(await top('row-phases')).toBe(2)
+  expect(await top('row-effort')).toBe(1)
+  expect(await top('row-mode')).toBe(2)
+  await ui.press({ key: 'dueto' })
+  await ui.unmount()
+  // terminal: o texto ocupa a linha inteira, uma unidade continua sendo o respiro
+  const term = await $.ui.mount({ plugin: 'azape-maestro', surface: 'terminal', ...BAND(30) })
+  expect((await term.find({ key: 'row-mode' }))?.props.marginTop).toBe(1)
+  await term.unmount()
+})

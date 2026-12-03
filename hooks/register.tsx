@@ -2321,11 +2321,31 @@ export const register: Register = on => {
     const showLatest = tasks.length > 0 && (!held || rowsMax - base >= 5)
     const taskWant = showLatest ? (withAll ? 2 : 1) : 0
     const spare = Math.max(0, Math.min(5, rowsMax - base - taskWant))
-    const gapEffort = spare >= 1 ? 1 : 0
-    const gapRodar = spare >= 2 ? 1 : 0
-    const gapBelow = spare >= 3 ? 1 : 0
-    const gapCards = spare >= 4 ? 1 : 0
-    const gapTasks = held && spare >= 5 ? 1 : 0
+    let gapEffort = spare >= 1 ? 1 : 0
+    let gapRodar = spare >= 2 ? 1 : 0
+    let gapBelow = spare >= 3 ? 1 : 0
+    let gapCards = spare >= 4 ? 1 : 0
+    let gapTasks = held && spare >= 5 ? 1 : 0
+    // Margem acima do bloco de modelos (cartões ou linha compacta).
+    let gapModels = duo ? gapEffort : gapCards
+    if (isDesktop) {
+      // No desktop o botão é mais alto que a linha de texto e uma unidade de margem vale
+      // meia linha: entre duas linhas de botões é preciso duas unidades para elas não
+      // encostarem; entre botões e um bloco (cartões, envio em espera, tarefa), uma basta.
+      // Toda linha recebe o mínimo primeiro; a segunda unidade entra enquanto houver altura.
+      let units = Math.max(0, rowsMax - base - taskWant) * 2
+      const take = (want: boolean): number => (want && units > 0 ? (units--, 1) : 0)
+      gapEffort = take(true)
+      gapRodar = take(true)
+      gapModels = take(true)
+      gapCards = take(duo)
+      gapBelow = take(!!held || showLatest)
+      gapTasks = take(!!held && showLatest)
+      gapRodar += take(true)
+      gapCards += take(duo)
+      gapEffort += take(!full)
+      gapModels += take(!full)
+    }
     const latest = showLatest ? ordered[0] : undefined
 
     // A barra está desenhando a mensagem segurada: a partir daqui a contagem pode começar.
@@ -2387,7 +2407,7 @@ export const register: Register = on => {
 
         {/* Dueto: as duas fases; a marcada é a que os cartões e o esforço ajustam */}
         {duo && (
-          <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapCards}>
+          <Box key="row-phases" flexDirection="row" gap={2} alignItems="center" marginTop={gapCards}>
             {rowLabel('Fases')}
             {twoPhase ? (
               <Box flexDirection="row" gap={1} alignItems="center">
@@ -2441,7 +2461,7 @@ export const register: Register = on => {
 
         {/* modelos */}
         {tiles ? (
-          <Box marginTop={duo ? gapEffort : gapCards}>
+          <Box marginTop={gapModels}>
             {h('Client', {
               key: 'cards',
               module: './cards.tsx',
@@ -2464,11 +2484,11 @@ export const register: Register = on => {
             })}
           </Box>
         ) : full ? (
-          <Box flexDirection="row" gap={cardGap} marginTop={duo ? gapEffort : gapCards}>
+          <Box flexDirection="row" gap={cardGap} marginTop={gapModels}>
             {MODELS.map(card)}
           </Box>
         ) : (
-          <Box flexDirection="row" gap={2} alignItems="center" marginTop={duo ? gapEffort : gapCards}>
+          <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapModels}>
             {!tiny && (
               <Box width={9} flexShrink={0}>
                 <Text dimColor={!lit}>Modelo</Text>
@@ -2492,7 +2512,7 @@ export const register: Register = on => {
         )}
 
         {/* esforço e Ultracode */}
-        <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapEffort}>
+        <Box key="row-effort" flexDirection="row" gap={2} alignItems="center" marginTop={gapEffort}>
           {rowLabel('Esforço')}
           {Svg && !tiny && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}${ultra ? ' com Ultracode' : ''}`} />}
           <Box flexDirection="row" gap={1} alignItems="center">
@@ -2533,7 +2553,7 @@ export const register: Register = on => {
         </Box>
 
         {/* onde rodar, com a explicação do modo escolhido */}
-        <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapRodar}>
+        <Box key="row-mode" flexDirection="row" gap={2} alignItems="center" marginTop={gapRodar}>
           {rowLabel('Rodar em')}
           <Box flexDirection="row" gap={1} alignItems="center">
             {modeButton('auto')}
