@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { CALIBRATION } from '../hooks/calibration'
 import { parseAi, recommend } from '../hooks/recommend'
-import { mergeYours, pulseFor, questionIn, readActivity, wrapLines } from '../hooks/activity'
+import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from '../hooks/activity'
 import { humanPart } from '../hooks/util'
 
 const BAND = (maxRows = 30) => ({
@@ -1052,4 +1052,31 @@ test('turno de subagente não ocupa a conversa nem leva a escolha da mensagem', 
   await $.turn.start({ text: 'outra coisa qualquer para o subagente', turnId: 'sub2', agentId: 'ag10' })
   const st = await $.command.run({ command: 'maestro', args: 'status' } as never)
   expect(st.text).toMatch(/conversa ocupada: não/)
+})
+
+test('pergunta longa do agente: quebras de linha mantidas e janela que rola até a última alternativa', async () => {
+  const opts = Array.from({ length: 6 }, (_, i) => `${'ABCDEF'[i]}) Caminho ${i + 1}: ${'detalhe do que muda '.repeat(4)}`)
+  const answer = `Levantei o código.\n\nPergunta para você: qual caminho você prefere?\n\n\n${opts.map(o => `  ${o}  `).join('\n')}`
+  const q = questionIn(answer)!
+  expect(q.split('\n')).toEqual(['qual caminho você prefere?', '', ...opts.map(o => o.trim())])
+  // perguntas longas não são mais cortadas em 400 letras
+  expect(questionIn(`Pergunta para você: ${'x '.repeat(1500)}?`)!.length).toBeGreaterThan(2000)
+  const text = `Aguardando sua resposta: ${q}`
+  const first = questionView(text, 60, 6, 0)
+  expect(first.win[0]).toBe('Aguardando sua resposta: qual caminho você prefere?')
+  expect(first.win.some(l => l.startsWith('A) Caminho 1'))).toBe(true)
+  expect(first.all.some(l => l.startsWith('F) Caminho 6'))).toBe(true)
+  expect(first.win.some(l => l.startsWith('F) Caminho 6'))).toBe(false)
+  expect(first.max).toBeGreaterThan(0)
+  // rolar além do fim para na última janela, que mostra a última alternativa
+  const last = questionView(text, 60, 6, 999)
+  expect(last.top).toBe(first.max)
+  expect(last.win.some(l => l.startsWith('F) Caminho 6'))).toBe(true)
+  // pergunta curta cabe inteira, sem rolagem
+  expect(questionView('Aguardando sua resposta: Qual banco uso?', 60, 6, 3)).toEqual({
+    all: ['Aguardando sua resposta: Qual banco uso?'],
+    win: ['Aguardando sua resposta: Qual banco uso?'],
+    top: 0,
+    max: 0,
+  })
 })
