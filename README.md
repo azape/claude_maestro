@@ -7,9 +7,9 @@
 
 <p align="center"><b>English</b> · <a href="README.pt-BR.md">Português (Brasil)</a></p>
 
-# Maestro
+# Azape Maestro
 
-A visual, interactive mod for [Claude Code](https://claude.com/claude-code) that picks the right model and effort for each task, lets you correct it before it runs, and shows everything that is in progress. Built by Tiago Hintz at [Azape](https://azape.co). Open source under the [MIT license](LICENSE).
+Azape Maestro (Maestro, for short) is a visual, interactive mod for [Claude Code](https://claude.com/claude-code) that picks the right model and effort for each task, lets you correct it before it runs, and shows everything that is in progress. Built by Tiago Hintz at [Azape](https://azape.co). Open source under the [MIT license](LICENSE).
 
 The interface is in Brazilian Portuguese.
 
@@ -83,7 +83,7 @@ When a parallel agent needs a decision from you, it ends with "Pergunta para voc
 - **Confirmar envio** (confirm send, in wide windows) or `/maestro confirmar`: turns the hold before sending on or off, for the current session only.
 - **Recolher** (collapse) or `/maestro`: hides and shows the band.
 - `/maestro status`: diagnostics (surface, band size, whether the message field is observable, latest messages).
-- `/maestro diario`: the last 40 lines of the local diagnostic log (see [Data and privacy](#data-and-privacy)). It helps explain why a message went through without a hold or ran on another model.
+- `/maestro diario`: the last 40 lines of the diagnostic log (see [Data and privacy](#data-and-privacy)). It helps explain why a message went through without a hold or ran on another model.
 - `/maestro calibrar`: runs the reference tasks in `hooks/calibration.ts`, from trivial to very hard, through the heuristic and through Haiku, and shows the expected model and support against the suggested ones.
 - `/maestro relatorio`: cost, time and completion of finished tasks, per model, with and without support.
 - `/maestro-run <task>`: dispatches an agent directly, without the hold.
@@ -92,18 +92,29 @@ When a parallel agent needs a decision from you, it ends with "Pergunta para voc
 
 - The local suggestion is a heuristic (cues in Portuguese and English, length of the description, files mentioned) and costs nothing to run. Tune it in `hooks/recommend.ts`; the model catalog is in `hooks/models.ts`.
 - **In the conversation**, model and effort are switched only on the requests of that turn (the `turn.step` hook). The session's default model does not change. The model is requested by its family alias (`haiku`, `sonnet`, `opus`, `fable`), which Claude Code resolves to the newest version, so a release such as Fable 5.2 works without changing the mod (the catalog in `hooks/models.ts` only provides names and prices).
-- Choices waiting for their turn live in the session state, so they survive a reload of the mod. In the desktop app the session opens without a screen; once the band has appeared once, Maestro holds the first message of new sessions opened the same way. If the band does not appear within 45 seconds, the task runs with the suggestion.
+- Choices waiting for their turn live in the session state, so they survive a reload of the mod. In the desktop app the session opens without a screen; once the band has appeared once, Maestro holds the first message you type in new sessions; messages from scripts and `claude -p` are never held. If the band does not appear within 45 seconds, the task runs with the suggestion.
 - **Parallel agents** use the types `azape-maestro:<model>-<effort>[-wt]`, registered when the session opens and hidden from the main model. Agents inherit the session's permission mode and read the repository's CLAUDE.md and AGENTS.md.
 - The "run in" choice is kept across sessions. The hold before sending always starts on; turning it off applies to the current session only.
+
+## What the mod does inside Claude Code
+
+Everything Maestro does goes through Claude Code's own mod interface, in your session, with your permissions. In detail:
+
+- **Holds and re-sends your message.** When you send a task, Maestro holds it (`prompt.submit` hook) and, after the countdown or when you press Enviar, sends the same text back as your message. With Haiku Support on, it appends one paragraph asking the model to delegate bulk reading to the `azape-maestro:apoio` helper; the conversation shows your message without that paragraph.
+- **Changes model and effort for one turn.** The `turn.step` hook sets the model and effort you picked on the requests of that turn only. The session's default does not change.
+- **Runs one slash command.** Before a task in the conversation, and only when the Ultracode state must change, Maestro runs `/effort ultracode` or `/effort ultracode off`. It runs no other command.
+- **Dispatches parallel agents.** For a parallel task it starts a background agent of type `azape-maestro:<model>-<effort>[-wt]` with your task text and a fixed set of instructions (work in the repository, follow CLAUDE.md and AGENTS.md, do not commit, push or run destructive commands unless the task asks, finish with a short report, and end with "Pergunta para você:" when a decision is yours). The Haiku helper gets the request the main model writes for it, plus fixed instructions to only read and never change files.
+- **Calls two tools, only when you press a button.** `SendMessage` delivers what you type in "Responder ao agente" or "Falar com o agente" to that agent. `TaskStop` stops an agent when you press Parar. Maestro calls no tool on its own.
+- **Hides its agent types from the main model.** The `agent.offer` hook keeps the `azape-maestro:*` types out of the main model's list, except the Haiku helper, so the model does not start Maestro's agents by itself.
+- **Reads.** The messages of the agents it dispatched (to show their activity and output), Claude Code's `ultracode` setting, and the session's surfaces (to know whether there is a screen to hold a message on). It reads no files and no environment variables.
 
 ## Data and privacy
 
 Maestro runs entirely on your machine, inside Claude Code, and talks to no server of its own or of any third party. What it does with your data:
 
 - **Haiku through your own session.** To suggest a model and effort, the text of the task you sent (up to about 10,000 characters; the beginning and the end when longer) goes to Haiku 5.5 through your Claude session, under the same account and the same data terms as any other message you send to Claude. In the same way, Haiku receives the request and the result of each finished task to write its one-line summary, and `/maestro calibrar` sends the sample tasks in `hooks/calibration.ts`. None of this goes through any other service.
-- **Local log with the beginning of your messages.** The file `~/.azape/maestro-diag.log` (or `~/.claude/maestro-diag.log` if `~/.azape` does not exist) keeps, for diagnostics, each session start, each message sent with its first 40 characters, the model requested and the model used on each turn, and hook errors. It keeps only the last 800 lines. You can delete it at any time.
-- **Preferences and cost history.** Claude Code stores for the mod, on your machine, the "run in" mode, whether the band has appeared in this kind of session, and the last 300 finished tasks for `/maestro relatorio`: model, effort, time, tokens and estimated cost, without the task text.
-- **Reads.** Maestro reads the `HOME` variable (to find the log folder), `CLAUDE_CODE_ENTRYPOINT` (to know whether the session has a screen), Claude Code's `ultracode` setting, and the messages of the agents it dispatched itself, to show their activity.
+- **Diagnostic log with the beginning of your messages.** Maestro keeps, in Claude Code's storage for the plugin on your machine, each session start, each message sent with its first 40 characters, the model requested and the model used on each turn, and hook errors. It keeps only the last 800 lines; `/maestro diario` shows them. Maestro writes no files of its own.
+- **Preferences and cost history.** In the same storage: the "run in" mode, whether the band has appeared in an earlier session, and the last 300 finished tasks for `/maestro relatorio`: model, effort, time, tokens and estimated cost, without the task text.
 - **Nothing goes to third parties.** There is no telemetry, no analytics and no network call made by the mod.
 
 ## Install
@@ -141,7 +152,7 @@ To check that it loaded: open a session; the band appears above the message fiel
 
 ## Diagnostics
 
-`/maestro status` shows the version, the surface, the state of the hold and the latest messages. `/maestro diario` shows the last lines of the local log (see [Data and privacy](#data-and-privacy)), which records each session, message, turn (model requested and model used) and hook error.
+`/maestro status` shows the version, the surface, the state of the hold and the latest messages. `/maestro diario` shows the last lines of the diagnostic log (see [Data and privacy](#data-and-privacy)), which records each session, message, turn (model requested and model used) and hook error.
 
 ## Development
 
@@ -150,9 +161,8 @@ Layout:
 ```
 .claude-plugin/   plugin.json and marketplace.json
 hooks/            hooks.json and the module (register.tsx), model catalog, heuristic, calibration
-types/            the mod's state contract (PluginState)
+types/            shared types (index.d.ts) and the state contract (state.d.ts)
 tests/            tests (claude plugin test)
-scripts/          build-zip.sh
 assets/           logo and icon
 .github/          workflow that builds the zip
 ```
@@ -175,7 +185,7 @@ To release: bump the version in `.claude-plugin/plugin.json` and in the `VERSION
 
 In Anthropic's plugin directory, the listing follows `main`: after the first release, each new version is checked by the directory and goes live according to the publish setting in the portal.
 
-To build the zip locally: `scripts/build-zip.sh` (output in `dist/`).
+To build the zip locally, run the `zip` command from the "Gerar o zip" step in `.github/workflows/build.yml`; it lists every file that goes into the plugin.
 
 ## Contributing
 
