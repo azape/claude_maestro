@@ -56,7 +56,7 @@ O botão **Apoio Haiku**, à direita da linha do esforço, aparece quando o mode
 
 ### Modo Dueto: um modelo planeja, outro executa
 
-O botão **Dueto**, no cabeçalho da barra, liga o modo em duas fases. A barra muda de tom (a marca vira "◆◆ Maestro Dueto", em rosa) e ganha a linha **Fases**:
+O botão **♫ Dueto**, no cabeçalho da barra, liga o modo em duas fases. O cartão inteiro muda de tom (contorno rosa, fundo rosado no app desktop, e a marca vira "◆◆ Maestro Dueto") e ganha a linha **Fases**:
 
 - **1 Plano**: um modelo mais forte investiga a tarefa sem alterar nada e termina com um plano completo (contexto e achados, passos, como validar, riscos).
 - **2 Execução**: um modelo mais barato executa o plano.
@@ -94,7 +94,7 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 ### Outros controles
 
 - **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio, só na sessão atual.
-- **Recolher** ou `/maestro`: esconde e mostra a barra.
+- **▾ Minimizar** ou `/maestro`: esconde e mostra a barra (minimizada, ela vira uma linha com o botão "▴ Abrir").
 - `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável, últimos envios).
 - `/maestro diario`: as últimas 40 linhas do diário de diagnóstico (veja [Dados e privacidade](#dados-e-privacidade)). Serve para entender por que uma mensagem passou sem contenção ou rodou em outro modelo.
 - `/maestro calibrar`: roda as tarefas de referência de `hooks/calibration.ts`, do trivial ao muito difícil, pela heurística e pela Haiku, e mostra o modelo e o apoio esperados contra os sugeridos.

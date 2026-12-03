@@ -58,7 +58,7 @@ The **Apoio Haiku** button, on the right of the effort row, appears when the mod
 
 ### Dueto mode: one model plans, another executes
 
-The **Dueto** button, in the band header, turns on the two-phase mode. The band changes tone (the brand becomes "◆◆ Maestro Dueto", in pink) and gains the **Fases** (phases) row:
+The **♫ Dueto** button, in the band header, turns on the two-phase mode. The whole card changes tone (pink outline, a pink-tinted background in the desktop app, and the brand becomes "◆◆ Maestro Dueto") and gains the **Fases** (phases) row:
 
 - **1 Plano** (plan): a stronger model investigates the task without changing anything and ends with a complete plan (context and findings, steps, how to validate, risks).
 - **2 Execução** (execution): a cheaper model executes the plan.
@@ -98,7 +98,7 @@ When a parallel agent needs a decision from you, it ends with "Pergunta para voc
 ### Other controls
 
 - **Confirmar envio** (confirm send, in wide windows) or `/maestro confirmar`: turns the hold before sending on or off, for the current session only.
-- **Recolher** (collapse) or `/maestro`: hides and shows the band.
+- **▾ Minimizar** (minimize) or `/maestro`: hides and shows the band (minimized, it becomes one row with the "▴ Abrir" button).
 - `/maestro status`: diagnostics (surface, band size, whether the message field is observable, latest messages).
 - `/maestro diario`: the last 40 lines of the diagnostic log (see [Data and privacy](#data-and-privacy)). It helps explain why a message went through without a hold or ran on another model.
 - `/maestro calibrar`: runs the reference tasks in `hooks/calibration.ts`, from trivial to very hard, through the heuristic and through Haiku, and shows the expected model and support against the suggested ones.

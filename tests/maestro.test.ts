@@ -1143,7 +1143,7 @@ test('Dueto na conversa: plano com um modelo, execução segurada e depois com o
   // clássico: sem a linha de fases
   expect(await ui.find({ key: 'ph-plan' })).toBeUndefined()
   await ui.press({ key: 'dueto' })
-  expect((await ui.find({ key: 'dueto' }))?.props.label).toBe('Dueto ✓')
+  expect((await ui.find({ key: 'dueto' }))?.props.label).toBe('♫ Dueto ✓')
   expect(await ui.find({ type: 'Text', text: '◆◆ Maestro Dueto' })).toBeDefined()
 
   const duet = recommend(REFACTOR)!.duet!
@@ -1255,4 +1255,57 @@ test('Dueto em paralelo: o agente de plano sai com a nota de plano; a execução
   expect(prompt).toContain('payments/queue.ts perde mensagens')
   expect(prompt).toContain('2. Rodar os testes')
   await ui.unmount()
+})
+
+test('larguras: rótulos encurtam abaixo de 84 colunas e viram ícones abaixo de 64; Dueto contorna o cartão', async ($, on) => {
+  engine(on)
+  const at = (cols: number, surface: 'terminal' | 'desktop') => {
+    const b = BAND()
+    return $.ui.mount({ plugin: 'azape-maestro', surface, ...b, props: { ...b.props, bodyColumns: cols } })
+  }
+  const label = async (ui: Awaited<ReturnType<typeof at>>, key: string) => (await ui.find({ key }))?.props.label
+  for (const surface of ['terminal', 'desktop'] as const) {
+    let ui = await at(120, surface)
+    expect(await label(ui, 'collapse')).toBe('▾ Minimizar')
+    expect(await label(ui, 'dueto')).toBe('♫ Dueto')
+    expect(await ui.find({ key: 'confirm' })).toBeDefined()
+    // clássico: sem contorno do modo
+    expect((await ui.findAll({ type: 'Box' })).some(b => b.props.borderColor === '#f0679e')).toBe(false)
+    await ui.unmount()
+
+    ui = await at(90, surface)
+    expect(await label(ui, 'collapse')).toBe('▾ Minimizar')
+    expect(await ui.find({ key: 'confirm' })).toBeUndefined()
+    expect(await label(ui, 'mode-here')).toBe('Esta conversa')
+    await ui.unmount()
+
+    ui = await at(70, surface)
+    expect(await label(ui, 'collapse')).toBe('▾ Minimizar')
+    expect(await label(ui, 'mode-auto')).toBe('Auto')
+    expect(await label(ui, 'mode-agent')).toBe('Paralelo')
+    expect(await label(ui, 'e-medium')).toBe('med')
+    expect(await label(ui, 'e-ultracode')).toBe('Ultra')
+    expect(await ui.find({ type: 'Text', text: 'Rodar em' })).toBeDefined()
+    await ui.unmount()
+
+    ui = await at(56, surface)
+    expect(await label(ui, 'collapse')).toBe('▾')
+    expect(await label(ui, 'dueto')).toBe('♫')
+    expect(await label(ui, 'iso')).toBe('WT')
+    expect(await ui.find({ type: 'Text', text: 'Rodar em' })).toBeUndefined()
+    await ui.press({ key: 'dueto' })
+    expect(await label(ui, 'dueto')).toBe('♫ ✓')
+    expect(await ui.find({ type: 'Text', text: '◆◆ Dueto' })).toBeDefined()
+    expect(await label(ui, 'ph-plan')).toBe('1')
+    expect(await label(ui, 'ph-single')).toBe('1 fase')
+    // Dueto: contorno na cor do modo em todo o cartão; fundo só no desktop
+    const frame = (await ui.findAll({ type: 'Box' })).find(b => b.props.borderColor === '#f0679e')
+    expect(frame).toBeDefined()
+    expect(frame?.props.backgroundColor).toBe(surface === 'desktop' ? '#f0679e29' : undefined)
+    await ui.press({ key: 'collapse' })
+    expect(await label(ui, 'expand')).toBe('▴')
+    await ui.press({ key: 'expand' })
+    await ui.press({ key: 'dueto' })
+    await ui.unmount()
+  }
 })

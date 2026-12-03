@@ -1088,7 +1088,7 @@ export const register: Register = on => {
     )
     await $.command.register({
       name: 'maestro',
-      description: 'Recolhe ou abre a barra; "status" mostra o diagnóstico, "diario" o registro dos últimos envios e turnos, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto',
+      description: 'Minimiza ou abre a barra; "status" mostra o diagnóstico, "diario" o registro dos últimos envios e turnos, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto',
       argumentHint: '[status|diario|confirmar|calibrar|relatorio]',
     })
     await $.command.register({
@@ -1286,7 +1286,7 @@ export const register: Register = on => {
     await update($, collapsedA, () => !collapsed)
     await update($, viewA, () => '')
     $.ui.invalidate('ui.render')
-    return { text: collapsed ? 'Maestro aberto acima do campo de mensagem.' : 'Maestro recolhido. /maestro abre de novo.' }
+    return { text: collapsed ? 'Maestro aberto acima do campo de mensagem.' : 'Maestro minimizado. /maestro abre de novo.' }
   })
 
   on('command.run', { command: 'maestro-run' }, async ($, e) => {
@@ -1420,7 +1420,7 @@ export const register: Register = on => {
           : !confirmOn
             ? 'direto: confirmação desligada'
             : collapsed
-              ? 'direto: barra recolhida'
+              ? 'direto: barra minimizada'
               : 'direto: nenhuma barra na tela',
       extra,
     )
@@ -1748,10 +1748,9 @@ export const register: Register = on => {
     if (e.props.hasSurvey) return next(e)
 
     const isDesktop = e.surface === 'desktop'
-    const cols = e.props.bodyColumns || e.viewport?.columns || 100
-    const rowsMax = e.props.maxRows || 14
+    const colsRaw = e.props.bodyColumns || e.viewport?.columns || 100
+    const rowsRaw = e.props.maxRows || 14
     const k = isDesktop ? 1.1 : 1
-    const fit = (text: string, cells: number) => clip(text, Math.max(4, Math.floor(cells * k)))
 
     const { Box, Text, Button } = $.ui.resolve(e)
     const Svg = e.surface === 'desktop' ? $.ui.resolve(e).Svg : undefined
@@ -1775,13 +1774,33 @@ export const register: Register = on => {
     // Dueto: com a fase de plano marcada, os cartões e o esforço ajustam o plano; a
     // escolha normal é sempre a fase de execução.
     const duo = dueto.on
+    // Dueto ligado: o cartão inteiro ganha contorno na cor do modo e, no desktop, fundo
+    // rosado. No terminal o contorno ocupa o lugar da margem lateral (não custa coluna);
+    // no desktop ele soma à margem. Em altura custa duas linhas, descontadas aqui.
+    const framed = duo && (!collapsed || isDesktop)
+    const cols = colsRaw - (framed && isDesktop ? 2 : 0)
+    const rowsMax = rowsRaw - (framed && !collapsed ? 2 : 0)
+    const fit = (text: string, cells: number) => clip(text, Math.max(4, Math.floor(cells * k)))
+    const shell = framed
+      ? { borderStyle: 'round' as const, borderColor: DUO, backgroundColor: isDesktop ? `${DUO}29` : undefined, paddingX: isDesktop ? 1 : 0 }
+      : { paddingX: 1 }
+    // Larguras: abaixo de 84 colunas os rótulos encurtam; abaixo de 64 sobram os ícones.
+    const narrow = cols < 84
+    const tiny = cols < 64
+    const L = (long: string, short: string, min: string = short) => (tiny ? min : narrow ? short : long)
+    const rowLabel = (text: string): RenderElement | null =>
+      tiny ? null : (
+        <Box width={9}>
+          <Text dimColor>{text}</Text>
+        </Box>
+      )
     const twoPhase = duo && !dueto.single
     const execHeld = held?.kind === 'exec'
     const editPlan = twoPhase && dueto.edit === 'plan' && !execHeld
     const active: PhaseChoice = editPlan ? dueto.plan : choice
     const planEffort = fitEffort(dueto.plan.model, dueto.plan.effort)
     const execEffort = fitEffort(choice.model, choice.effort)
-    const brand = duo ? '◆◆ Maestro Dueto' : '◆ Maestro'
+    const brand = duo ? (tiny ? '◆◆ Dueto' : '◆◆ Maestro Dueto') : '◆ Maestro'
     const brandColor = duo ? DUO : 'claude'
 
     const sel = model(active.model)
@@ -1912,14 +1931,14 @@ export const register: Register = on => {
     if (collapsed) {
       const info = `${mode === 'auto' ? 'automático' : mode === 'here' ? 'esta conversa' : 'agente paralelo'}${running ? ` · ${running} em andamento` : ''}${held ? ' · aguardando envio' : ''}`
       return (
-        <Box flexDirection="row" gap={1} alignItems="center">
+        <Box flexDirection="row" gap={1} alignItems="center" {...(framed ? shell : {})}>
           <Text color={brandColor} bold>{brand}</Text>
           {twoPhase && pill(dueto.plan.model, planEffort, 'pill-cp')}
           {twoPhase && <Text color={DUO} bold>→</Text>}
           {pill(choice.model, execEffort, 'pill-c', ultra, choice.helper)}
-          <Text dimColor>{fit(info, cols - (twoPhase ? 68 : duo ? 48 : 40))}</Text>
+          <Text dimColor>{fit(info, cols - (twoPhase ? 68 : duo ? 48 : 40) - (tiny ? -6 : 2))}</Text>
           <Box flexGrow={1} />
-          <Button key="expand" label="Abrir" onPress={() => update($, collapsedA, () => false)} />
+          <Button key="expand" label={tiny ? '▴' : '▴ Abrir'} onPress={() => update($, collapsedA, () => false)} />
         </Box>
       )
     }
@@ -2013,7 +2032,7 @@ export const register: Register = on => {
       // Com a pergunta curta sobra espaço: as últimas ferramentas aparecem acima dela.
       const keep = asking ? Math.max(0, content - 1 - qAll.length) : Math.max(1, content - 1 - pulseLines.length)
       return (
-        <Box flexDirection="column" paddingX={1}>
+        <Box flexDirection="column" {...shell}>
           <Box flexDirection="row" gap={1} alignItems="center">
             <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => (inList ? LIST_VIEW : ''))} />
             {pill(t.model, t.effort, 'pill-d', t.ultra, withHelper)}
@@ -2133,7 +2152,7 @@ export const register: Register = on => {
       }
       const finished = tasks.filter(t => !isLive(t)).length
       return (
-        <Box flexDirection="column" paddingX={1}>
+        <Box flexDirection="column" {...shell}>
           <Box flexDirection="row" gap={2} alignItems="center">
             <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => '')} />
             <Text bold>{`Tarefas (${tasks.length})`}</Text>
@@ -2178,11 +2197,13 @@ export const register: Register = on => {
     // A sugestão para a fase que a barra está ajustando.
     const sugModel: ModelId | undefined = !suggestion ? undefined : editPlan ? suggestion.duet?.plan.model : duo ? (suggestion.duet?.exec.model ?? suggestion.model) : suggestion.model
 
-    const full = rowsMax >= 11 && cols >= 72
+    const full = rowsMax >= 11 && cols >= 64
     const wide = cols >= 112
 
     // Onde a tarefa roda: rótulo claro e uma frase dizendo o que acontece.
-    const MODE_LABEL: Record<Mode, string> = { auto: 'Automático', here: 'Esta conversa', agent: 'Agente paralelo' }
+    const MODE_LABEL: Record<Mode, string> = narrow
+      ? { auto: 'Auto', here: 'Aqui', agent: 'Paralelo' }
+      : { auto: 'Automático', here: 'Esta conversa', agent: 'Agente paralelo' }
     const MODE_HINT_BUSY = 'Ocupada: a próxima vai em paralelo.'
     const MODE_HINT: Record<Mode, string> = {
       auto: 'Livre: aqui. Ocupada: em paralelo.',
@@ -2210,7 +2231,9 @@ export const register: Register = on => {
     else if (mainBusy && mode === 'auto') status = 'Conversa ocupada: a próxima tarefa vai para um agente paralelo'
     else if (duo) status = 'Envie a tarefa no campo abaixo: eu sugiro quem planeja e quem executa'
     else status = 'Envie a tarefa no campo abaixo: eu sugiro modelo e esforço antes de rodar'
-    const statusCells = cols - 2 - 12 - 14 - (wide ? 16 : 0) - 4 - (duo ? 19 : 9)
+    const duetoLabel = tiny ? (duo ? '♫ ✓' : '♫') : duo ? '♫ Dueto ✓' : '♫ Dueto'
+    const miniLabel = tiny ? '▾' : '▾ Minimizar'
+    const statusCells = cols - 2 - brand.length - (duetoLabel.length + 5) - (wide ? 18 : 0) - (miniLabel.length + 5) - 8
 
     const modeButton = (id: Mode): RenderElement => (
       <Button
@@ -2246,7 +2269,7 @@ export const register: Register = on => {
           <Box flexDirection="row" alignItems="center" gap={1}>
             <Button
               key={`m-${m.id}`}
-              label={m.name}
+              label={narrow ? m.name.split(' ')[0] : m.name}
               variant={isSel ? 'primary' : undefined}
               dimColor={!isSel}
               onPress={() => pickModel($, m.id)}
@@ -2310,7 +2333,7 @@ export const register: Register = on => {
     const heldVerb = execHeld ? 'executa' : twoPhase ? 'planeja' : 'envia'
     const heldColor = duo ? DUO : sel.color
     const heldText = held ? (execHeld ? `Executar o plano: ${held.text}` : held.text) : ''
-    const sendLabel = (counting: boolean) => (execHeld ? (counting ? 'Executar agora' : 'Executar') : counting ? 'Enviar agora' : 'Enviar')
+    const sendLabel = (counting: boolean) => (execHeld ? (counting && !narrow ? 'Executar agora' : 'Executar') : counting && !narrow ? 'Enviar agora' : 'Enviar')
     const heldState = !held
       ? ''
       : held.thinking
@@ -2327,39 +2350,37 @@ export const register: Register = on => {
     // apoio vira um "+ Haiku" na cor da Haiku: sobra espaço para o título da tarefa.
     const shortDest = `→ ${route === 'agent' ? 'em paralelo' : 'aqui'}${ultra && route === 'agent' ? ' (sem Ultracode)' : ''}`
     const heldInfo =
-      execHeld ? heldState : mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${cols >= 105 ? heldDest : shortDest}` : heldState
+      execHeld || narrow ? heldState : mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${cols >= 105 ? heldDest : shortDest}` : heldState
     const helperTag = helperOn ? '+ Haiku' : ''
-    const HELD_BAR = 8
+    const HELD_BAR = tiny ? 3 : narrow ? 5 : 8
     const barFilled = Math.round((left / COUNTDOWN) * HELD_BAR)
     // Letras do título: o que sobra da linha, com texto proporcional (cerca de 1,25 por célula); os botões ocupam 23 ou 27.
     const heldTitleChars = Math.max(12, Math.floor((cols - 2 - 4 - 4 - HELD_BAR - 8 - (heldInfo.length + helperTag.length + 2) / 1.25 - (held && (held.thinking || held.secondsLeft !== null) ? 29 : 25)) * 1.25))
 
     return (
-      <Box flexDirection="column" paddingX={1}>
+      <Box flexDirection="column" {...shell}>
         {/* cabeçalho: marca e estado */}
         <Box flexDirection="row" gap={2} alignItems="center">
           <Text color={brandColor} bold>{brand}</Text>
           <Text dimColor>{fit(status, statusCells)}</Text>
           <Box flexGrow={1} />
           {/* Dueto: um modelo planeja, outro executa o plano */}
-          <Button key="dueto" label={duo ? 'Dueto ✓' : 'Dueto'} variant={duo ? 'primary' : undefined} dimColor={!duo} onPress={() => toggleDueto($)} />
+          <Button key="dueto" label={duetoLabel} variant={duo ? 'primary' : undefined} dimColor={!duo} onPress={() => toggleDueto($)} />
           {wide && (
             <Button key="confirm" label={confirm ? 'Confirmar envio ✓' : 'Confirmar envio'} dimColor={!confirm} onPress={() => setConfirm($, !confirm)} />
           )}
-          <Button key="collapse" label="Recolher" role="dismiss" dimColor onPress={() => update($, collapsedA, () => true)} />
+          <Button key="collapse" label={miniLabel} role="dismiss" dimColor onPress={() => update($, collapsedA, () => true)} />
         </Box>
 
         {/* Dueto: as duas fases; a marcada é a que os cartões e o esforço ajustam */}
         {duo && (
           <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapCards}>
-            <Box width={9}>
-              <Text dimColor>Fases</Text>
-            </Box>
+            {rowLabel('Fases')}
             {twoPhase ? (
               <Box flexDirection="row" gap={1} alignItems="center">
                 <Button
                   key="ph-plan"
-                  label={execHeld ? '✓ Plano' : '1 Plano'}
+                  label={execHeld ? L('✓ Plano', '✓') : L('1 Plano', '1')}
                   variant={editPlan ? 'primary' : undefined}
                   dimColor={!editPlan}
                   onPress={() => (execHeld ? undefined : update($, duetoA, (d): DuetoState => ({ ...d, edit: 'plan' })))}
@@ -2368,7 +2389,7 @@ export const register: Register = on => {
                 <Text color={DUO} bold>→</Text>
                 <Button
                   key="ph-exec"
-                  label="2 Execução"
+                  label={L('2 Execução', '2')}
                   variant={!editPlan ? 'primary' : undefined}
                   dimColor={editPlan}
                   onPress={() => update($, duetoA, (d): DuetoState => ({ ...d, edit: 'exec' }))}
@@ -2378,7 +2399,7 @@ export const register: Register = on => {
             ) : (
               <Box flexDirection="row" gap={1} alignItems="center">
                 {pill(choice.model, execEffort, 'pill-fx', ultra, choice.helper)}
-                <Text dimColor>{fit('sem plano: roda direto, numa fase só', cols - 50)}</Text>
+                {!tiny && <Text dimColor>{fit('sem plano: roda direto, numa fase só', cols - 50)}</Text>}
               </Box>
             )}
             {twoPhase && cols >= 124 && <Text dimColor>{execHeld ? 'o plano está na conversa' : 'cartões e esforço ajustam a fase marcada'}</Text>}
@@ -2386,7 +2407,7 @@ export const register: Register = on => {
             {!execHeld && (
               <Button
                 key="ph-single"
-                label={dueto.single ? 'Com plano' : 'Sem plano'}
+                label={dueto.single ? L('Com plano', 'Com plano', '2 fases') : L('Sem plano', 'Sem plano', '1 fase')}
                 dimColor
                 onPress={() => {
                   void pauseHeld($)
@@ -2417,7 +2438,7 @@ export const register: Register = on => {
                 gap: cardGap,
                 cards: MODELS.map(m => ({
                   id: m.id,
-                  name: m.name,
+                  name: narrow ? m.name.split(' ')[0] : m.name,
                   color: m.color,
                   cost: m.cost,
                   tagline: m.tagline,
@@ -2434,14 +2455,14 @@ export const register: Register = on => {
           </Box>
         ) : (
           <Box flexDirection="row" gap={2} alignItems="center" marginTop={duo ? 0 : gapCards}>
-            <Text dimColor>Modelo</Text>
+            {!narrow && <Text dimColor>Modelo</Text>}
             <Box flexDirection="row" gap={1} alignItems="center">
               {MODELS.map(m => (
                 <Box key={`mm-${m.id}`} flexDirection="row" alignItems="center">
                   <Text color={m.color}>● </Text>
                   <Button
                     key={`m-${m.id}`}
-                    label={`${m.name}${sugModel === m.id ? ' ★' : ''}`}
+                    label={`${narrow ? m.name.split(' ')[0] : m.name}${sugModel === m.id ? ' ★' : ''}`}
                     variant={active.model === m.id ? 'primary' : undefined}
                     dimColor={active.model !== m.id}
                     onPress={() => pickModel($, m.id)}
@@ -2454,15 +2475,13 @@ export const register: Register = on => {
 
         {/* esforço e Ultracode */}
         <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapEffort}>
-          <Box width={9}>
-            <Text dimColor>Esforço</Text>
-          </Box>
-          {Svg && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}${ultra ? ' com Ultracode' : ''}`} />}
+          {rowLabel('Esforço')}
+          {Svg && !tiny && <Svg key="meter" source={effortMeter(effort, sel.color)} alt={`Esforço ${effort}${ultra ? ' com Ultracode' : ''}`} />}
           <Box flexDirection="row" gap={1} alignItems="center">
             {sel.efforts.map(ef => (
               <Button
                 key={`e-${ef}`}
-                label={ef}
+                label={narrow ? EF[ef] : ef}
                 variant={effort === ef ? 'primary' : undefined}
                 dimColor={effort !== ef}
                 onPress={() => pickEffort(ef)}
@@ -2470,7 +2489,7 @@ export const register: Register = on => {
             ))}
             <Button
               key="e-ultracode"
-              label={ultra ? 'Ultracode ✓' : 'Ultracode'}
+              label={ultra ? L('Ultracode ✓', 'Ultra ✓') : L('Ultracode', 'Ultra')}
               variant={ultra ? 'primary' : undefined}
               dimColor={!ultra}
               onPress={pickUltra}
@@ -2481,41 +2500,39 @@ export const register: Register = on => {
           {canHelp(choice.model) && (
             <Button
               key="helper"
-              label={choice.helper ? 'Apoio Haiku ✓' : 'Apoio Haiku'}
+              label={choice.helper ? L('Apoio Haiku ✓', '+Haiku ✓') : L('Apoio Haiku', '+Haiku')}
               variant={choice.helper ? 'primary' : undefined}
               dimColor={!choice.helper}
               onPress={() => toggleHelper($)}
             />
           )}
           {choice.isOverride && suggestion && (
-            <Button key="reset" label={isDesktop || cols >= 112 ? '↺ Sugestão' : '↺'} dimColor onPress={resetChoice} />
+            <Button key="reset" label={!narrow && (isDesktop || cols >= 112) ? '↺ Sugestão' : '↺'} dimColor onPress={resetChoice} />
           )}
-          {draft.trim() && !held && (
-            <Button key="ai" label={aiBusy ? 'Consultando…' : 'Haiku opina'} dimColor onPress={() => (aiBusy ? undefined : askHaiku($))} />
+          {draft.trim() && !held && !tiny && (
+            <Button key="ai" label={aiBusy ? L('Consultando…', '…') : L('Haiku opina', 'Opinar')} dimColor onPress={() => (aiBusy ? undefined : askHaiku($))} />
           )}
         </Box>
 
         {/* onde rodar, com a explicação do modo escolhido */}
         <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapRodar}>
-          <Box width={9}>
-            <Text dimColor>Rodar em</Text>
-          </Box>
+          {rowLabel('Rodar em')}
           <Box flexDirection="row" gap={1} alignItems="center">
             {modeButton('auto')}
             {modeButton('here')}
             {modeButton('agent')}
           </Box>
-          <Text dimColor>
+          {!narrow && <Text dimColor>
             {isDesktop
               ? // texto proporcional: cabem cerca de 1,25 letra por célula
                 clip(modeHint, Math.max(8, Math.floor((cols - 2 - 11 - 39 - 12 - 2) * 1.25)))
               : fit(modeHint, cols - 2 - 9 - 48 - 14 - 6)}
-          </Text>
+          </Text>}
           <Box flexGrow={1} />
           {/* Worktree: sempre visível; ligado, a tarefa vai como agente paralelo numa cópia do repositório */}
           <Button
             key="iso"
-            label={choice.isolated ? 'Worktree ✓' : 'Worktree'}
+            label={choice.isolated ? L('Worktree ✓', 'Worktree ✓', 'WT ✓') : L('Worktree', 'Worktree', 'WT')}
             variant={choice.isolated ? 'primary' : undefined}
             dimColor={!choice.isolated}
             onPress={() => {
@@ -2533,7 +2550,7 @@ export const register: Register = on => {
             paddingX={1}
             borderStyle="round"
             borderColor={heldColor}
-            backgroundColor={isDesktop ? `${heldColor}1a` : undefined}
+            backgroundColor={isDesktop ? (duo ? '#14101273' : `${heldColor}1a`) : undefined}
           >
             {heldOneRow ? (
               // Desktop: uma linha só (o modelo e o esforço já estão marcados acima).
@@ -2556,7 +2573,7 @@ export const register: Register = on => {
                     variant="primary"
                     onPress={() => fireHeld($, held.id)}
                   />
-                  <Button key="cancel" label="Cancelar" dimColor onPress={() => cancelHeld($)} />
+                  <Button key="cancel" label={tiny ? '✕' : 'Cancelar'} dimColor onPress={() => cancelHeld($)} />
                 </Box>
               </Box>
             ) : (
@@ -2569,11 +2586,11 @@ export const register: Register = on => {
                   {twoPhase && !execHeld && pill(dueto.plan.model, planEffort, 'pill-hp')}
                   {twoPhase && !execHeld && <Text color={DUO} bold>→</Text>}
                   {pill(choice.model, execEffort, 'pill-h', ultra && route !== 'agent', choice.helper)}
-                  <Text dimColor>{heldDest}</Text>
-                  <Box flexDirection="row">
+                  {!narrow && <Text dimColor>{heldDest}</Text>}
+                  {!tiny && <Box flexDirection="row">
                     <Text color={heldColor}>{'━'.repeat(twoPhase && !execHeld ? Math.ceil(left / 2) : left)}</Text>
                     <Text dimColor>{'━'.repeat(twoPhase && !execHeld ? Math.ceil(COUNTDOWN / 2) - Math.ceil(left / 2) : COUNTDOWN - left)}</Text>
-                  </Box>
+                  </Box>}
                   <Text dimColor>{heldState}</Text>
                   <Box flexGrow={1} />
                   <Box flexDirection="row" gap={1}>
@@ -2583,7 +2600,7 @@ export const register: Register = on => {
                       variant="primary"
                       onPress={() => fireHeld($, held.id)}
                     />
-                    <Button key="cancel" label="Cancelar" dimColor onPress={() => cancelHeld($)} />
+                    <Button key="cancel" label={tiny ? '✕' : 'Cancelar'} dimColor onPress={() => cancelHeld($)} />
                   </Box>
                 </Box>
               </Box>
