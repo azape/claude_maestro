@@ -181,6 +181,10 @@ In Anthropic's plugin directory, the listing follows `main`: after the first rel
 
 To build the zip locally: `scripts/build-zip.sh` (output in `dist/`).
 
+## Contributing
+
+Pull requests are welcome against the `desenv` branch. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 [MIT](LICENSE). Copyright (c) 2026 Tiago Hintz, [Azape](https://azape.co).
