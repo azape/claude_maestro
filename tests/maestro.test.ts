@@ -86,7 +86,7 @@ test('a barra aparece sozinha, sem /maestro, e cabe em pouco espaço', async ($,
   engine(on)
   for (const surface of ['terminal', 'desktop'] as const) {
     for (const rows of [30, 12, 6]) {
-      const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND(rows) })
+      const ui = await $.ui.mount({ plugin: 'azape-maestro', surface, ...BAND(rows) })
       expect((await ui.find({ key: 'mode-auto' }))?.props.variant).toBe('primary')
       expect((await ui.find({ key: 'mode-auto' }))?.props.label).toBe('Automático')
       expect((await ui.find({ key: 'mode-here' }))?.props.label).toBe('Esta conversa')
@@ -122,7 +122,7 @@ test('ao enviar uma tarefa: segura, sugere, o Haiku refina e envia sozinho após
   })
 
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   const r = await $.prompt.submit({ text: JIRA, origin: SDK, wait: false })
   expect(r.drop).toMatch(/Maestro/)
@@ -159,7 +159,7 @@ test('trocar o modelo durante a espera pausa o envio até o clique', async ($, o
   })
   on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   await clock.settle()
@@ -188,7 +188,7 @@ test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparece
     return { model: 'claude-opus-5-5', agentId: 'ag1' }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   // a conversa principal começa uma tarefa e segue ocupada
   const started = await $.turn.start({ text: JIRA, turnId: 'm1' })
@@ -205,7 +205,7 @@ test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparece
   await ui.press({ key: 'send-now' })
 
   expect(types.length).toBe(1)
-  expect(types[0]).toMatch(/^maestro:(opus|fable)-/)
+  expect(types[0]).toMatch(/^azape-maestro:(opus|fable)-/)
   // A barra mostra só a mais recente; a anterior fica na lista completa.
   expect(await label(/^refatorar a arquitetura/)).toBe(true)
   expect(await label(/^Conversa · Verifique/)).toBe(false)
@@ -244,7 +244,7 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   // curta: passa direto, no modelo da sessão
   const short = await $.prompt.submit({ text: 'sim, pode aplicar', origin: SDK, wait: false })
@@ -275,7 +275,7 @@ test('todos os modelos oferecem os cinco níveis e o Ultracode, que vale junto c
   mock.clock(on)
   await startSession($)
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ plugin: 'maestro', surface, ...BAND() })
+    const ui = await $.ui.mount({ plugin: 'azape-maestro', surface, ...BAND() })
     for (const m of ['haiku', 'sonnet', 'opus', 'fable']) {
       await pickCard(ui as never, m)
       expect(await selected(ui as unknown as Ui)).toBe(m)
@@ -312,7 +312,7 @@ test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as l
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   const run = async (text: string, turnId: string) => {
     await $.prompt.submit({ text, origin: SDK, wait: false })
@@ -338,15 +338,15 @@ test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as l
 
   // as linhas do /effort que o Maestro disparou ficam fora da conversa
   const user = await $.ui.mount({
-    plugin: 'maestro',
+    plugin: 'azape-maestro',
     surface: 'desktop',
     component: 'UserMessage',
-    props: { text: '/effort ultracode', origin: { kind: 'plugin', name: 'maestro' }, isExpanded: false },
+    props: { text: '/effort ultracode', origin: { kind: 'plugin', name: 'azape-maestro' }, isExpanded: false },
   })
   expect(await user.find({ type: 'Text' })).toBeUndefined()
   await user.unmount()
   const out = await $.ui.mount({
-    plugin: 'maestro',
+    plugin: 'azape-maestro',
     surface: 'desktop',
     component: 'CommandOutput',
     props: { command: 'effort', args: 'ultracode', text: 'Ultracode on. Effort stays medium.', isErrored: false },
@@ -379,7 +379,7 @@ test('Ultracode indisponível: a tarefa segue no esforço escolhido, sem travar'
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   await clock.settle()
   await ui.press({ key: 'e-ultracode' })
@@ -397,7 +397,7 @@ test('desktop: o cartão inteiro é clicável, inclusive longe do nome', async (
   engine(on)
   mock.clock(on)
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   expect(await ui.find({ type: 'Client', key: 'cards' })).toBeDefined()
   // clique no canto direito do cartão do Opus (perto do preço), não no nome
   await pickCard(ui as never, 'opus', 26)
@@ -447,7 +447,7 @@ test('primeira mensagem de uma sessão nova: segura mesmo antes de a tela aparec
   await clock.advance(40000)
   expect(seen).toEqual([])
   // a barra aparece (o mod terminou de carregar): só agora a contagem de 15 s começa
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   await clock.advance(100)
   expect(await ui.find({ type: 'Text', text: /envia em 15s/ })).toBeDefined()
   await clock.advance(10000)
@@ -535,7 +535,7 @@ test('sugestões automáticas: Opus e Fable ficam em medium; manual continua liv
   engine(on)
   mock.clock(on)
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   await pickCard(ui as never, 'opus')
   await ui.press({ key: 'e-max' })
   expect((await ui.find({ key: 'e-max' }))?.props.variant).toBe('primary')
@@ -561,7 +561,7 @@ test('Fable escolhido à mão vale para a próxima mensagem, mesmo curta, e sobr
     await $.turn.complete({ turnId: t.turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
   }
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   // resposta curta com Fable escolhido à mão
   await pickCard(ui as never, 'fable')
@@ -592,7 +592,7 @@ test('Fable escolhido durante a espera roda em Fable, mesmo começando bem depoi
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   await $.prompt.submit({ text: JIRA, origin: SDK, wait: false })
   await clock.settle()
   await pickCard(ui as never, 'fable')
@@ -616,7 +616,7 @@ test('worktree: sempre visível; ligado, a tarefa vai em paralelo numa cópia me
     return { model: 'claude-sonnet-5-5', agentId: 'ag1' }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   // conversa livre, modo Automático: o botão já aparece
   expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Worktree')
   expect(await ui.find({ type: 'Text', text: 'Livre: aqui. Ocupada: em paralelo.' })).toBeDefined()
@@ -630,7 +630,7 @@ test('worktree: sempre visível; ligado, a tarefa vai em paralelo numa cópia me
   await ui.press({ key: 'send-now' })
   await clock.settle()
   expect(types.length).toBe(1)
-  expect(types[0]).toMatch(/^maestro:\w+-\w+-wt$/)
+  expect(types[0]).toMatch(/^azape-maestro:\w+-\w+-wt$/)
   // vale por tarefa: a próxima volta sem worktree
   expect((await ui.find({ key: 'iso' }))?.props.label).toBe('Worktree')
   await ui.unmount()
@@ -666,7 +666,7 @@ test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o 
   on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'h1' }))
   on('turn.complete', ($, e) => ({ text: e.answer }))
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND(12) })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND(12) })
 
   await $.prompt.submit({ text: RABBIT, origin: SDK, wait: false })
   await clock.settle()
@@ -675,11 +675,11 @@ test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o 
   await ui.press({ key: 'send-now' })
   expect(submitted.length).toBe(1)
   expect(submitted[0]).toContain('[Maestro: apoio Haiku ligado]')
-  expect(submitted[0]).toContain('maestro:apoio')
+  expect(submitted[0]).toContain('azape-maestro:apoio')
 
   // a linha da conversa mostra só o que foi escrito
   const row = await $.ui.mount({
-    plugin: 'maestro',
+    plugin: 'azape-maestro',
     surface: 'desktop',
     component: 'UserMessage',
     props: { text: submitted[0]!, origin: { kind: 'sdk' }, isExpanded: true },
@@ -695,7 +695,7 @@ test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o 
   expect(models[0]).toBe('opus')
 
   // o modelo chama o ajudante: ele aparece dentro da tarefa
-  await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'maestro:apoio' })
+  await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'azape-maestro:apoio' })
   const pillAlt = async () => (await ui.findAll({ type: 'Svg' })).map(s => String(s.props.alt))
   expect((await pillAlt()).some(a => /Opus 5\.5, esforço medium, com apoio Haiku/.test(a))).toBe(true)
   expect(await ui.find({ type: 'Text', text: /Haiku: ler logs do consumer/ })).toBeDefined()
@@ -745,7 +745,7 @@ test('Apoio Haiku: some com a Haiku, liga e desliga à mão e acompanha o agente
     return { model: 'claude-opus-5-5', agentId: 'ag1' }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND(12) })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND(12) })
   await pickCard(ui as never, 'haiku')
   expect(await ui.find({ key: 'helper' })).toBeUndefined()
   await pickCard(ui as never, 'opus')
@@ -756,7 +756,7 @@ test('Apoio Haiku: some com a Haiku, liga e desliga à mão e acompanha o agente
   await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   await clock.settle()
   expect(spawned.length).toBe(1)
-  expect(spawned[0]).toContain('maestro:apoio')
+  expect(spawned[0]).toContain('azape-maestro:apoio')
   expect(spawned[0]!.startsWith(REFACTOR)).toBe(true)
   await ui.unmount()
 })
@@ -802,7 +802,7 @@ test('detalhe de agente paralelo: abas de atividade e saída, campo de mensagem 
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ag1' }))
   on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND(13) })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND(13) })
   await ui.press({ key: 'mode-agent' })
   await pickCard(ui as never, 'sonnet')
   await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
@@ -839,14 +839,14 @@ test('Ultracode em agente paralelo: avisa que não se aplica e mantém o esforç
     return { model: 'claude-fable-5-2', agentId: 'ag1' }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   await pickCard(ui as never, 'fable')
   await ui.press({ key: 'e-high' })
   await ui.press({ key: 'e-ultracode' })
   await ui.press({ key: 'iso' })
   await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   await clock.settle()
-  expect(types).toEqual(['maestro:fable-high-wt'])
+  expect(types).toEqual(['azape-maestro:fable-high-wt'])
   await ui.unmount()
 })
 
@@ -866,7 +866,7 @@ test('contenção nas versões novas: rascunho visto, origem não atestada e ane
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   // o campo de mensagem foi lido enquanto a pessoa digitava: mesmo assim, segura
   await $.prompt.edit({ text: REFACTOR, cursor: REFACTOR.length } as never).catch(() => undefined)
@@ -952,7 +952,7 @@ test('sessão nova: a primeira mensagem vem com bloco do sistema e mesmo assim �
   })
   on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   const r = await $.prompt.submit({ text: `${REMINDER}${REFACTOR}`, origin: SDK, wait: false })
   expect(r.drop).toMatch(/escolhendo o modelo/)
   // a barra mostra só o que a pessoa escreveu
@@ -978,7 +978,7 @@ test('sessão retomada: o modelo escolhido à mão vale mesmo com bloco do siste
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   await pickCard(ui as never, 'fable')
   await ui.press({ key: 'e-high' })
   const r = await $.prompt.submit({ text: `${REMINDER}${JIRA}`, origin: SDK, wait: false })
@@ -1036,7 +1036,7 @@ test('turno de subagente não ocupa a conversa nem leva a escolha da mensagem', 
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   await startSession($)
-  const ui = await $.ui.mount({ plugin: 'maestro', surface: 'desktop', ...BAND() })
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
   await pickCard(ui as never, 'opus')
   const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   expect(r.drop).toBeUndefined()

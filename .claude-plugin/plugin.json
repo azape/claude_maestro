@@ -1,10 +1,24 @@
 {
-  "name": "maestro",
+  "name": "azape-maestro",
   "displayName": "Maestro",
-  "version": "0.8.2",
-  "description": "Painel para escolher modelo, esforço e apoio Haiku por tarefa, despachar agentes em paralelo e acompanhar custo e trabalho de cada um.",
+  "version": "0.9.0",
+  "description": "Pick the model and effort for each task, confirm before it runs, dispatch parallel agents and follow their cost and progress, all from a band above the prompt.",
   "types": "./types/index.d.ts",
   "author": {
-    "name": "Tiago Hintz"
+    "name": "Tiago Hintz",
+    "url": "https://azape.co"
+  },
+  "homepage": "https://azape.co",
+  "repository": "https://github.com/azape/claude_maestro",
+  "license": "MIT",
+  "keywords": [
+    "model",
+    "effort",
+    "agents",
+    "cost",
+    "mod"
+  ],
+  "network": {
+    "hosts": []
   }
 }

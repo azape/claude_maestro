@@ -111,7 +111,7 @@ export type LastRun = { model: ModelId; effort: Effort; ultra?: boolean; isLive:
 
 declare module 'claude-code' {
   interface PluginState {
-    maestro: {
+    'azape-maestro': {
       draft: string
       suggestion: Suggestion | null
       choice: Choice

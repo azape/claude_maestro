@@ -123,7 +123,7 @@ export function fmtUsd(v: number): string {
   return `US$ ${v.toFixed(2).replace('.', ',')}`
 }
 
-// O ajudante do Apoio Haiku: o modelo principal o chama pelo nome maestro:apoio.
+// O ajudante do Apoio Haiku: o modelo principal o chama pelo nome azape-maestro:apoio.
 export const HELPER_TYPE = 'apoio'
 export const canHelp = (id: string) => id === 'sonnet' || id === 'opus' || id === 'fable'
 
