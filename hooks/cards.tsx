@@ -14,7 +14,7 @@ export type CardData = {
   isSug: boolean
 }
 
-export type CardsProps = { cards: CardData[]; cardCells: number; gap: number }
+export type CardsProps = { cards: CardData[]; cardCells: number; gap: number; strong?: boolean }
 
 type CardsState = { hover: number }
 
@@ -67,15 +67,15 @@ const Cards: ClientModule<CardsProps, CardsState> = (props, surface) => {
             flexDirection="column"
             width={props.cardCells}
             paddingX={1}
-            backgroundColor={`${c.color}${c.isSel ? '33' : hot ? '22' : '0d'}`}
+            backgroundColor={props.strong ? `${c.color}${c.isSel ? '66' : hot ? '40' : '26'}` : `${c.color}${c.isSel ? '33' : hot ? '22' : '0d'}`}
           >
             <Box flexDirection="row">
               <Text color={c.color}>{c.isSel ? '◉ ' : '○ '}</Text>
-              <Text bold color={c.isSel || hot ? c.color : undefined}>
+              <Text bold color={c.isSel || hot || props.strong ? c.color : undefined}>
                 {c.name}
               </Text>
               <Box flexGrow={1} />
-              <Text dimColor>{'$'.repeat(c.cost)}</Text>
+              <Text dimColor={!props.strong}>{'$'.repeat(c.cost)}</Text>
             </Box>
             {c.fit !== null ? (
               <Box flexDirection="row" gap={1}>
@@ -88,7 +88,7 @@ const Cards: ClientModule<CardsProps, CardsState> = (props, surface) => {
                 </Text>
               </Box>
             ) : (
-              <Text dimColor>{clip(c.tagline, inner)}</Text>
+              <Text dimColor={!props.strong}>{clip(c.tagline, inner)}</Text>
             )}
           </Box>
         )
