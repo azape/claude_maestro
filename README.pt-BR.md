@@ -177,6 +177,10 @@ No diretório de plugins da Anthropic, a listagem acompanha a `main`: depois da 
 
 Para gerar o zip na sua máquina: `scripts/build-zip.sh` (saída em `dist/`).
 
+## Como contribuir
+
+Pull requests são bem-vindos na branch `desenv`. Veja o [CONTRIBUTING.md](CONTRIBUTING.md#contribuindo-com-o-maestro).
+
 ## Licença
 
 [MIT](LICENSE). Copyright (c) 2026 Tiago Hintz, [Azape](https://azape.co).
