@@ -9,9 +9,9 @@ import { CALIBRATION } from './calibration'
 import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from './activity'
 import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
-type $ = EngineInterface
+type Engine = EngineInterface
 
-const VERSION = '0.9.0'
+const VERSION = '0.10.0'
 const COUNTDOWN = 15
 
 // Nome do plugin: chave do estado, prefixo dos tipos de agente e origem das mensagens.
@@ -48,36 +48,25 @@ const hasUiA = atom({ plugin: 'azape-maestro', key: 'hasUi' } as const, false)
 
 // ── Diário de diagnóstico ───────────────────────────────────────────────
 // Cada carga do módulo ganha uma marca; no diário, uma marca nova no meio de uma sessão
-// mostra que o mod foi recarregado. O diário fica num arquivo local (~/.azape ou
-// ~/.claude, maestro-diag.log), com as últimas 800 linhas: sessão, envios (origem e o
-// que o Maestro decidiu), turnos (modelo pedido e modelo usado) e erros dos hooks.
+// mostra que o mod foi recarregado. O diário fica no armazenamento do próprio plugin no
+// Claude Code (nada de arquivos soltos), com as últimas 800 linhas: sessão, envios
+// (origem e o que o Maestro decidiu), turnos (modelo pedido e modelo usado) e erros.
 const LOAD = Math.random().toString(36).slice(2, 6)
+const DIARY_MAX = 800
 let sessionTag = '?'
-let envKey = 'desconhecido'
-let diagPath: string | null | undefined
 let diagBuf: string[] = []
 let diagChain: Promise<void> = Promise.resolve()
-function diag($: $, line: string) {
+function diag($: Engine, line: string) {
   const stamp = new Date().toISOString().slice(5, 19).replace('T', ' ')
   diagBuf.push(`${stamp} ${sessionTag}/${LOAD} ${line.replace(/\s+/g, ' ').slice(0, 320)}`)
   diagChain = diagChain
     .then(async () => {
       if (diagBuf.length === 0) return
-      if (diagPath === undefined) {
-        const home = await $.env.get('HOME')
-        diagPath = home ? `${home}/${(await $.fs.exists(`${home}/.azape`)) ? '.azape' : '.claude'}/maestro-diag.log` : null
-      }
-      if (!diagPath) return
       const rows = diagBuf
       diagBuf = []
-      let old = ''
-      try {
-        old = await $.fs.read(diagPath)
-      } catch {
-        // ainda não existe
-      }
-      const all = (old ? old.split('\n').filter(Boolean) : []).concat(rows)
-      await $.fs.write(diagPath, all.slice(-800).join('\n') + '\n')
+      const old = await $.store.get('diario')
+      const all = (Array.isArray(old) ? (old as string[]) : []).concat(rows)
+      await $.store.set('diario', all.slice(-DIARY_MAX))
     })
     .catch(() => undefined)
 }
@@ -127,14 +116,14 @@ const isRecentLaunch = (text: string) => {
 // do módulo, para não se perderem se o mod recarregar entre o envio e o turno.
 const norm = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80)
 const samePending = (a: Pending, b: Pending) => a.at === b.at && a.text === b.text
-async function queueMain($: $, p: Pending) {
+async function queueMain($: Engine, p: Pending) {
   const cutoff = Date.now() - 30 * 60 * 1000
   await update($, pendingA, list => [...list.filter(x => x.at >= cutoff), p])
 }
-async function dropPending($: $, p: Pending) {
+async function dropPending($: Engine, p: Pending) {
   await update($, pendingA, list => list.filter(x => !samePending(x, p)))
 }
-async function takeMain($: $, turnText: string): Promise<Pending | undefined> {
+async function takeMain($: Engine, turnText: string): Promise<Pending | undefined> {
   const t = norm(turnText)
   if (!t) return undefined
   const p = (await read($, pendingA)).find(x => t.includes(norm(x.text)) || norm(x.text).includes(t))
@@ -143,24 +132,24 @@ async function takeMain($: $, turnText: string): Promise<Pending | undefined> {
 }
 // A escolha de cada turno em andamento: na memória e, como reserva, no estado.
 const turnChoice = new Map<string, TurnChoice>()
-async function setTurn($: $, turnId: string, c: TurnChoice) {
+async function setTurn($: Engine, turnId: string, c: TurnChoice) {
   turnChoice.set(turnId, c)
   const cutoff = Date.now() - 6 * 60 * 60 * 1000
   await update($, turnsA, all => ({ ...Object.fromEntries(Object.entries(all).filter(([, v]) => v.at >= cutoff)), [turnId]: c }))
 }
-async function getTurn($: $, turnId: string): Promise<TurnChoice | undefined> {
+async function getTurn($: Engine, turnId: string): Promise<TurnChoice | undefined> {
   const c = turnChoice.get(turnId) ?? (await read($, turnsA))[turnId]
   if (c) turnChoice.set(turnId, c)
   return c
 }
-async function endTurn($: $, turnId: string) {
+async function endTurn($: Engine, turnId: string) {
   turnChoice.delete(turnId)
   if (turnId in (await read($, turnsA))) await update($, turnsA, all => Object.fromEntries(Object.entries(all).filter(([k]) => k !== turnId)))
 }
 // A conversa conta como ocupada enquanto um turno dá sinal de vida. Sem sinal por muito
 // tempo (o fim do turno não chegou ao mod, por exemplo numa recarga), deixa de contar.
 const BEAT_STALE_MS = 20 * 60 * 1000
-async function mainIsBusy($: $): Promise<boolean> {
+async function mainIsBusy($: Engine): Promise<boolean> {
   if (!(await read($, mainBusyA))) return false
   if (Date.now() - (await read($, beatA)) < BEAT_STALE_MS) return true
   await update($, mainBusyA, () => false)
@@ -192,15 +181,19 @@ let uiKnown = false
 // sessões abertas deste jeito (mesmo ponto de entrada) têm tela, para que a primeira
 // mensagem de uma sessão nova já seja segurada, antes de o app terminar de conectar.
 let uiMarked = false
-async function markUi($: $, how: string) {
+// Sessões anteriores já mostraram a barra: no app desktop a sessão abre sem tela e a
+// conecta depois. Vale só para mensagens digitadas no campo (origem composer), nunca
+// para scripts e claude -p.
+let uiRemembered = false
+async function markUi($: Engine, how: string) {
   uiKnown = true
   if (uiMarked) return
   uiMarked = true
   try {
     if (!(await read($, hasUiA))) await update($, hasUiA, () => true)
     const seen = ((await $.store.get('uiSeen')) ?? {}) as Record<string, boolean>
-    if (!seen[envKey]) await $.store.set('uiSeen', { ...seen, [envKey]: true })
-    diag($, `tela: ${how} (entrada ${envKey})`)
+    if (!seen.tela) await $.store.set('uiSeen', { ...seen, tela: true })
+    diag($, `tela: ${how}`)
   } catch (err) {
     diag($, `tela: ${how}, sem gravar (${errText(err)})`)
   }
@@ -220,7 +213,7 @@ let lastBand: { surface: string; maxRows: number; cols: number; at: number } | n
 
 // Últimos envios e o que o Maestro fez com cada um, para o /maestro status.
 const submitLog: { at: number; kind: string; text: string; what: string }[] = []
-function logSubmit($: $, kind: string | undefined, text: string, what: string, extra = '') {
+function logSubmit($: Engine, kind: string | undefined, text: string, what: string, extra = '') {
   diag($, `envio [${kind ?? 'sem origem'}${extra}] ${what} "${clip(text, 40)}"`)
   submitLog.push({ at: Date.now(), kind: `${kind ?? 'sem origem'}${extra}`, text: text.slice(0, 50), what })
   while (submitLog.length > 30) submitLog.shift()
@@ -228,11 +221,11 @@ function logSubmit($: $, kind: string | undefined, text: string, what: string, e
 
 // ── Ações ────────────────────────────────────────────────────────────────
 
-async function patchTask($: $, id: string, fn: (t: Task) => Task) {
+async function patchTask($: Engine, id: string, fn: (t: Task) => Task) {
   await update($, tasksA, list => list.map(t => (t.id === id ? fn(t) : t)))
 }
 
-async function refreshStatus($: $) {
+async function refreshStatus($: Engine) {
   const tasks = await read($, tasksA)
   const agents = tasks.filter(t => t.kind === 'agent' && isLive(t)).length
   const main = tasks.find(t => t.id === currentMain)
@@ -247,14 +240,14 @@ async function refreshStatus($: $) {
   $.ui.status(parts.length ? parts.join('  ·  ') : undefined)
 }
 
-async function resetDraft($: $) {
+async function resetDraft($: Engine) {
   await update($, draftA, () => '')
   await update($, suggestionA, () => null)
   // Worktree vale por tarefa: ele muda para onde a tarefa vai, então não fica ligado para a próxima.
   await update($, choiceA, c => ({ ...c, ultra: false, helper: false, isolated: false, isOverride: false }))
 }
 
-async function setDraft($: $, text: string) {
+async function setDraft($: Engine, text: string) {
   const trimmed = text.trim()
   if (trimmed.startsWith('/')) return
   if (trimmed) observedDraft = true
@@ -268,7 +261,7 @@ async function setDraft($: $, text: string) {
   await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false, helper: s.helper }))
 }
 
-async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void> {
+async function dispatchAgent($: Engine, prompt: string, choice: Choice): Promise<void> {
   rememberLaunch(prompt)
   const effort = fitEffort(choice.model, choice.effort)
   const helper = choice.helper && canHelp(choice.model)
@@ -325,7 +318,7 @@ async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void
 // de cada tarefa na conversa, só quando o estado precisa mudar, e esconde essas linhas.
 const needsUltraChange = (want: boolean) => (want ? sessionUltra !== true : sessionUltra === true)
 
-async function ensureUltra($: $, want: boolean): Promise<boolean> {
+async function ensureUltra($: Engine, want: boolean): Promise<boolean> {
   if (!needsUltraChange(want)) return true
   hideOutputs += 1
   try {
@@ -353,7 +346,7 @@ async function ensureUltra($: $, want: boolean): Promise<boolean> {
   }
 }
 
-function ultraSkippedToast($: $, choice: Choice, effort: Effort) {
+function ultraSkippedToast($: Engine, choice: Choice, effort: Effort) {
   $.ui.toast(
     `Ultracode só roda na conversa principal. O agente paralelo segue com ${model(choice.model).name}, esforço ${effort}, sem Ultracode.`,
     { timeoutMs: 8000 },
@@ -363,7 +356,7 @@ function ultraSkippedToast($: $, choice: Choice, effort: Effort) {
 // Envia de verdade: na conversa (se livre) ou como agente paralelo, conforme o modo.
 // `text` é a parte escrita pela pessoa (decide e casa com o turno); `raw`, quando
 // vem, é a mensagem inteira, com os blocos que o app anexou, e é o que volta à conversa.
-async function launch($: $, text: string, choice: Choice, raw = text): Promise<'main' | 'agent'> {
+async function launch($: Engine, text: string, choice: Choice, raw = text): Promise<'main' | 'agent'> {
   const mode = await read($, modeA)
   const busy = await mainIsBusy($)
   const route = resolveRoute(mode, busy, choice.isolated)
@@ -392,7 +385,7 @@ async function launch($: $, text: string, choice: Choice, raw = text): Promise<'
   return 'main'
 }
 
-async function fireHeld($: $, id: string) {
+async function fireHeld($: Engine, id: string) {
   const h = await read($, heldA)
   if (!h || h.id !== id) return
   await update($, heldA, () => null)
@@ -401,7 +394,7 @@ async function fireHeld($: $, id: string) {
   await launch($, h.text, choice, h.raw ?? h.text)
 }
 
-async function cancelHeld($: $) {
+async function cancelHeld($: Engine) {
   const h = await read($, heldA)
   if (!h) return
   await update($, heldA, () => null)
@@ -414,11 +407,11 @@ async function cancelHeld($: $) {
   }
 }
 
-async function pauseHeld($: $) {
+async function pauseHeld($: Engine) {
   await update($, heldA, h => (h ? { ...h, paused: true, secondsLeft: null } : h))
 }
 
-async function refineHeld($: $, id: string, text: string, base: Suggestion | null) {
+async function refineHeld($: Engine, id: string, text: string, base: Suggestion | null) {
   try {
     if (base) {
       const r = await $.model.complete({
@@ -447,7 +440,7 @@ async function refineHeld($: $, id: string, text: string, base: Suggestion | nul
   )
 }
 
-async function holdTask($: $, text: string, raw = text) {
+async function holdTask($: Engine, text: string, raw = text) {
   const base = recommend(text)
   const id = uid()
   const since = await $.clock.now()
@@ -459,7 +452,7 @@ async function holdTask($: $, text: string, raw = text) {
   void refineHeld($, id, text, base)
 }
 
-async function pickModel($: $, id: ModelId) {
+async function pickModel($: Engine, id: ModelId) {
   await pauseHeld($)
   const suggestion = await read($, suggestionA)
   await update($, choiceA, c => ({
@@ -473,12 +466,12 @@ async function pickModel($: $, id: ModelId) {
   }))
 }
 
-async function toggleHelper($: $) {
+async function toggleHelper($: Engine) {
   await pauseHeld($)
   await update($, choiceA, c => ({ ...c, helper: canHelp(c.model) && !c.helper, isOverride: true }))
 }
 
-async function sendToTask($: $, task: Task, message: string) {
+async function sendToTask($: Engine, task: Task, message: string) {
   if (!task.agentId || !message.trim()) return
   const r = await $.tool.call({
     tool: 'SendMessage',
@@ -514,7 +507,7 @@ async function sendToTask($: $, task: Task, message: string) {
 // Quando o motor diz que o agente terminou, mas o turn.complete ainda não chegou.
 const doneSeen = new Map<string, number>()
 
-async function syncAgent($: $, t: Task): Promise<void> {
+async function syncAgent($: Engine, t: Task): Promise<void> {
   if (!t.agentId) return
   const r = await $.session.messages({ agentId: t.agentId })
   if (!Array.isArray(r)) return
@@ -534,7 +527,7 @@ async function syncAgent($: $, t: Task): Promise<void> {
   })
 }
 
-async function stopTask($: $, task: Task) {
+async function stopTask($: Engine, task: Task) {
   if (task.kind === 'agent' && task.agentId) {
     try {
       await $.tool.call({ tool: 'TaskStop', task_id: task.agentId })
@@ -547,7 +540,7 @@ async function stopTask($: $, task: Task) {
   await refreshStatus($)
 }
 
-async function askHaiku($: $) {
+async function askHaiku($: Engine) {
   const text = (await read($, draftA)).trim()
   const base = recommend(text)
   if (!base) return
@@ -572,12 +565,12 @@ async function askHaiku($: $) {
   }
 }
 
-async function setMode($: $, mode: Mode) {
+async function setMode($: Engine, mode: Mode) {
   await update($, modeA, () => mode)
   await $.store.set('mode', mode)
 }
 
-async function setConfirm($: $, enabled: boolean) {
+async function setConfirm($: Engine, enabled: boolean) {
   await update($, confirmA, () => enabled)
   diag($, `confirmar envio ${enabled ? 'ligado' : 'DESLIGADO'}`)
   if (!enabled) $.ui.toast('Contenção desligada só nesta sessão: as mensagens vão direto, sem a contagem. Na próxima sessão volta ligada.', { timeoutMs: 8000 })
@@ -586,8 +579,9 @@ async function setConfirm($: $, enabled: boolean) {
 // Só segura o envio onde existe barra para confirmar. Em modo sem tela (claude -p,
 // scripts, orquestradores) não há superfície: segurar travaria o envio para sempre.
 // No app desktop o cliente pode estar conectando: espera até 3 s por ele.
-async function hasBand($: $): Promise<boolean> {
+async function hasBand($: Engine, typed: boolean): Promise<boolean> {
   if (bandRenders > 0 || uiKnown) return true
+  if (typed && uiRemembered) return true
   try {
     if (await read($, hasUiA)) {
       uiKnown = true
@@ -608,7 +602,7 @@ async function hasBand($: $): Promise<boolean> {
 }
 
 async function registerMainTask(
-  $: $,
+  $: Engine,
   turnId: string,
   fam: ModelId | undefined,
   effort: unknown,
@@ -662,7 +656,7 @@ function costs(t: Task): { cost: number; solo: number; helperShare: number } {
 
 const HISTORY_MAX = 300
 
-async function recordHistory($: $, t: Task) {
+async function recordHistory($: Engine, t: Task) {
   if (t.status === 'running' || t.status === 'starting') return
   const c = costs(t)
   const entry: HistoryEntry = {
@@ -692,7 +686,7 @@ async function recordHistory($: $, t: Task) {
 }
 
 // Resumo de uma linha do resultado, pela Haiku: aparece na lista e no aviso.
-async function summarize($: $, id: string): Promise<string | undefined> {
+async function summarize($: Engine, id: string): Promise<string | undefined> {
   const t = (await read($, tasksA)).find(x => x.id === id)
   if (!t || !t.answer || t.answer.length < 60) return undefined
   try {
@@ -715,7 +709,7 @@ async function summarize($: $, id: string): Promise<string | undefined> {
 }
 
 // Fecha a conta de uma tarefa encerrada: histórico e resumo.
-async function finishTask($: $, id: string): Promise<string | undefined> {
+async function finishTask($: Engine, id: string): Promise<string | undefined> {
   const t = (await read($, tasksA)).find(x => x.id === id)
   if (!t) return undefined
   await recordHistory($, t)
@@ -724,7 +718,7 @@ async function finishTask($: $, id: string): Promise<string | undefined> {
 
 // Roda as tarefas de referência pela heurística e pela Haiku e mostra onde cada um
 // acerta o modelo esperado e a decisão do Apoio Haiku.
-async function calibrate($: $): Promise<string> {
+async function calibrate($: Engine): Promise<string> {
   const rows = await Promise.all(
     CALIBRATION.map(async ([expected, task, wantHelper]) => {
       const base = recommend(task)
@@ -767,7 +761,7 @@ async function calibrate($: $): Promise<string> {
 }
 
 // Relatório das tarefas encerradas: custo, tempo e acerto por modelo, com e sem apoio.
-async function report($: $): Promise<string> {
+async function report($: Engine): Promise<string> {
   const raw = (await $.store.get('history')) as HistoryEntry[] | undefined
   const list = Array.isArray(raw) ? raw : []
   if (list.length === 0) return 'Maestro: nenhuma tarefa encerrada ainda. O relatório começa a contar a partir das próximas.'
@@ -804,7 +798,7 @@ async function report($: $): Promise<string> {
   ].join('\n')
 }
 
-async function statusText($: $): Promise<string> {
+async function statusText($: Engine): Promise<string> {
   let surfaces = 'desconhecida'
   try {
     surfaces = (await $.session.surfaces()).join(', ') || 'nenhuma'
@@ -826,8 +820,8 @@ async function statusText($: $): Promise<string> {
       ? `barra: ${bandRenders} desenhos, último em ${b.surface} com ${b.maxRows} linhas e ${b.cols} colunas`
       : 'barra: nenhum desenho ainda (se isto persistir, o app não pediu a barra ao mod)',
     `campo de mensagem observável: ${observedDraft ? 'sim' : 'ainda não (no app desktop o campo é do app; a sugestão vem ao enviar)'}`,
-    `tela conhecida (o Maestro pode segurar envios): ${uiKnown || bandRenders > 0 ? 'sim' : 'não'} · entrada: ${envKey}`,
-    `sessão ${sessionTag} · carga do mod ${LOAD} · diário: ${diagPath ?? 'sem arquivo'}`,
+    `tela conhecida (o Maestro pode segurar envios): ${uiKnown || bandRenders > 0 ? 'sim' : uiRemembered ? 'lembrada de sessões anteriores' : 'não'}`,
+    `sessão ${sessionTag} · carga do mod ${LOAD} · diário: /maestro diario`,
     `modo: ${await read($, modeA)} · confirmar antes de enviar: ${(await read($, confirmA)) ? 'sim' : 'não'} · conversa ocupada: ${(await mainIsBusy($)) ? 'sim' : 'não'} · escolhas à espera de turno: ${(await read($, pendingA)).length}`,
     `tarefas: ${tasks.length} (${tasks.filter(isLive).length} em andamento) · ajudantes Haiku em andamento: ${helperOf.size}`,
     '',
@@ -849,8 +843,6 @@ export const register: Register = on => {
       // sem id de sessão
     }
     let engineV = '?'
-    const entry = await $.env.get('CLAUDE_CODE_ENTRYPOINT').catch(() => undefined)
-    envKey = `${entry ?? 'sem-entrada'}|${e.isInteractive ? 'interativa' : 'sem-terminal'}`
     engineV = await $.session
       .version()
       .then(v => v.version)
@@ -859,7 +851,7 @@ export const register: Register = on => {
       // Esta sessão já mostrou tela antes da recarga, ou sessões abertas assim têm tela.
       if (await read($, hasUiA)) uiKnown = true
       const seen = ((await $.store.get('uiSeen')) ?? {}) as Record<string, boolean>
-      if (seen[envKey]) uiKnown = true
+      uiRemembered = Object.values(seen).some(Boolean)
     } catch {
       // segue com o que a sessão informou
     }
@@ -868,7 +860,7 @@ export const register: Register = on => {
     if (stale?.thinking) await update($, heldA, h => (h ? { ...h, thinking: false } : h))
     diag(
       $,
-      `session.start maestro ${VERSION} cc ${engineV} entrada ${envKey} superfície ${e.surface ?? 'nenhuma'} tela ${uiKnown ? 'sim' : 'não'}` +
+      `session.start maestro ${VERSION} cc ${engineV} superfície ${e.surface ?? 'nenhuma'} tela ${uiKnown ? 'sim' : 'não'}` +
         ` segurada ${stale ? 'sim' : 'não'} pendentes ${(await read($, pendingA)).length} ocupada ${(await read($, mainBusyA)) ? 'sim' : 'não'}`,
     )
     await $.command.register({
@@ -1048,14 +1040,9 @@ export const register: Register = on => {
     if (arg === 'status') return { text: await statusText($) }
     if (arg === 'diario' || arg === 'diário') {
       await diagChain
-      let log = ''
-      try {
-        if (diagPath) log = await $.fs.read(diagPath)
-      } catch {
-        // ainda sem diário
-      }
-      const rows = log.split('\n').filter(Boolean).slice(-40)
-      return { text: rows.length ? `Diário do Maestro (${diagPath}), últimas ${rows.length} linhas:\n\n${rows.map(r => `- ${r}`).join('\n')}` : 'Diário do Maestro: nada registrado ainda.' }
+      const log = await $.store.get('diario')
+      const rows = (Array.isArray(log) ? (log as string[]) : []).slice(-40)
+      return { text: rows.length ? `Diário do Maestro, últimas ${rows.length} linhas:\n\n${rows.map(r => `- ${r}`).join('\n')}` : 'Diário do Maestro: nada registrado ainda.' }
     }
     if (arg === 'calibrar') return { text: await calibrate($) }
     if (arg === 'relatorio' || arg === 'relatório') return { text: await report($) }
@@ -1162,7 +1149,7 @@ export const register: Register = on => {
     // passarem sem contenção: agora só uma escolha manual na barra dispensa a contagem.
     const confirmOn = await read($, confirmA)
     const collapsed = await read($, collapsedA)
-    const band = confirmOn && !collapsed && !stored.isOverride ? await hasBand($) : false
+    const band = confirmOn && !collapsed && !stored.isOverride ? await hasBand($, kind === 'composer') : false
     const gate = confirmOn && !collapsed && !stored.isOverride && band
     logSubmit(
       $,
@@ -1476,7 +1463,6 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const Svg = e.surface === 'desktop' ? $.ui.resolve(e).Svg : undefined
     const Input = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Input : undefined
-    const Client = e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
 
     const tasks = await read($, tasksA)
     const now = Math.max(await read($, nowA), Date.now())
@@ -1977,7 +1963,7 @@ export const register: Register = on => {
     // blocos com fundo, sem borda (borda custa duas linhas), o que deixa altura para
     // as margens. Elas entram por prioridade: entre cartões e esforço, entre esforço e
     // "Rodar em", acima do bloco seguinte e, por fim, entre o cabeçalho e os cartões.
-    const tiles = full && Boolean(Client)
+    const tiles = full && isDesktop
     // O envio em espera tem contorno (duas linhas); no desktop o conteúdo cabe numa linha.
     const heldOneRow = isDesktop
     const heldRows = held ? (heldOneRow ? 3 : 4) : 0
@@ -2043,13 +2029,13 @@ export const register: Register = on => {
         </Box>
 
         {/* modelos */}
-        {tiles && Client ? (
+        {tiles ? (
           <Box marginTop={gapCards}>
-            <Client
-              key="cards"
-              module="./cards.tsx"
-              width={cols - 2}
-              props={{
+            {h('Client', {
+              key: 'cards',
+              module: './cards.tsx',
+              width: cols - 2,
+              props: {
                 cardCells,
                 gap: cardGap,
                 cards: MODELS.map(m => ({
@@ -2062,8 +2048,8 @@ export const register: Register = on => {
                   isSel: choice.model === m.id,
                   isSug: suggestion?.model === m.id,
                 })),
-              }}
-            />
+              },
+            })}
           </Box>
         ) : full ? (
           <Box flexDirection="row" gap={cardGap} marginTop={gapCards}>

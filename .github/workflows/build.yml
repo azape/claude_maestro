@@ -30,7 +30,16 @@ jobs:
           fi
 
       - name: Gerar o zip
-        run: scripts/build-zip.sh
+        run: |
+          v='${{ steps.v.outputs.version }}'
+          mkdir -p dist
+          zip -q "dist/azape-maestro-${v}.zip" \
+            .claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/icon.png \
+            hooks/hooks.json hooks/register.tsx hooks/activity.ts hooks/art.ts hooks/calibration.ts \
+            hooks/cards.tsx hooks/models.ts hooks/recommend.ts hooks/util.ts \
+            types/index.d.ts types/state.d.ts \
+            assets/logo-dark.svg assets/logo-light.svg assets/icon.svg \
+            README.md README.pt-BR.md CHANGELOG.md CONTRIBUTING.md LICENSE
 
       - uses: actions/upload-artifact@v4
         with:

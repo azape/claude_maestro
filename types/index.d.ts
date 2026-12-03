@@ -108,27 +108,3 @@ export type Pending = { text: string; model: ModelId; effort: Effort; ultra: boo
 export type TurnChoice = { model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
 
 export type LastRun = { model: ModelId; effort: Effort; ultra?: boolean; isLive: boolean }
-
-declare module 'claude-code' {
-  interface PluginState {
-    'azape-maestro': {
-      draft: string
-      suggestion: Suggestion | null
-      choice: Choice
-      tasks: Task[]
-      view: string
-      now: number
-      aiBusy: boolean
-      mode: Mode
-      collapsed: boolean
-      lastRun: LastRun | null
-      held: Held | null
-      confirm: boolean
-      mainBusy: boolean
-      pending: Pending[]
-      turns: Record<string, TurnChoice>
-      beat: number
-      hasUi: boolean
-    }
-  }
-}
