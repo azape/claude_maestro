@@ -2,6 +2,14 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.11.0
+
+- **Modo Dueto: um modelo planeja, outro executa.** O botão "Dueto", no cabeçalho, liga o modo em duas fases; o modo clássico continua igual e é o padrão. No Dueto a barra muda de tom ("◆◆ Maestro Dueto", em rosa) e ganha a linha "Fases", com o modelo e o esforço de cada fase. A sugestão local e a Haiku passam a indicar o par (por exemplo Opus em high planeja, Sonnet em medium executa); tarefas simples rodam direto, sem plano, e "Sem plano" / "Com plano" troca à mão.
+- **O plano e o contexto sempre chegam a quem executa.** Na conversa, as duas fases rodam na mesma conversa: o modelo de execução entra com o plano e a investigação logo acima. Quando o plano termina, a execução fica segurada com a contagem para você revisar; uma mensagem curta sua nessa hora segue como recado para a execução, e "Cancelar" deixa o plano na conversa sem executar. Se o plano parar numa pergunta, a sua resposta volta para o modelo de plano. Como agente paralelo, o agente de execução é despachado quando o de plano termina e recebe a tarefa e o plano inteiro; com Worktree, só a execução roda na cópia isolada.
+- **Cada fase é uma tarefa na lista** ("Plano · ..." e "Execução · ..."), com modelo, tempo e custo próprios. O rodapé diz "Planejando com..." e "Executando o plano com...", e o `/maestro relatorio` ganhou a linha do Dueto, com o custo médio de planos e execuções.
+- O diário registra o início de cada agente e as passagens do Dueto (plano pronto, pergunta, execução, cancelamento).
+- Limites conhecidos: mensagens com anexo seguem numa fase só; na fase de plano, o "não edite arquivos" é uma instrução ao modelo, não um bloqueio.
+
 ## 0.10.0
 
 Ajustes pedidos pela validação do diretório de plugins da Anthropic.

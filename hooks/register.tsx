@@ -1,17 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { Action, Choice, Effort, HistoryEntry, LastRun, Mode, ModelId, Pending, Suggestion, Task, TurnChoice } from '../types'
+import type { Action, Choice, DuetoState, Effort, Flow, HistoryEntry, LastRun, Mode, ModelId, Pending, Phase, PhaseChoice, Suggestion, Task, TurnChoice } from '../types'
 import { effortMeter, modelPill, modelPillDuo } from './art'
 import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmtUsd, model } from './models'
-import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
+import { AI_PROMPT, capAuto, duetFor, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
+import { EXEC_HEAD, EXEC_MARK, EXEC_NOTE, PLAN_DONE, PLAN_MARK, execAgentPrompt, withPlan } from './duet'
 import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from './activity'
 import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type Engine = EngineInterface
 
-const VERSION = '0.10.0'
+const VERSION = '0.11.0'
 const COUNTDOWN = 15
 
 // Nome do plugin: chave do estado, prefixo dos tipos de agente e origem das mensagens.
@@ -45,6 +46,19 @@ const pendingA = atom({ plugin: 'azape-maestro', key: 'pending' } as const, [])
 const turnsA = atom({ plugin: 'azape-maestro', key: 'turns' } as const, {})
 const beatA = atom({ plugin: 'azape-maestro', key: 'beat' } as const, 0)
 const hasUiA = atom({ plugin: 'azape-maestro', key: 'hasUi' } as const, false)
+// Modo Dueto: a tarefa roda em duas fases, um modelo planeja e outro executa o plano.
+const duetoA = atom({ plugin: 'azape-maestro', key: 'dueto' } as const, {
+  on: false,
+  plan: { model: 'opus', effort: 'medium' },
+  edit: 'plan',
+  single: false,
+  planOverride: false,
+})
+// A tarefa em duas fases em andamento na conversa principal (ou null).
+const flowA = atom({ plugin: 'azape-maestro', key: 'flow' } as const, null)
+// A cor do modo Dueto: marca, seta entre as fases e contorno do envio em espera.
+const DUO = '#f0679e'
+const FLOW_STALE_MS = 6 * 60 * 60 * 1000
 
 // ── Diário de diagnóstico ───────────────────────────────────────────────
 // Cada carga do módulo ganha uma marca; no diário, uma marca nova no meio de uma sessão
@@ -90,9 +104,10 @@ Return a compact, factual report: what you found, with file paths and line numbe
 const NOTE_MARK = '[Maestro: apoio Haiku ligado]'
 const HELPER_NOTE = `${NOTE_MARK} Delegue ao agente ${AGENT}${HELPER_TYPE} (Haiku 5.5, rápido e barato) o trabalho de leitura em volume: varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, e resumir o que encontrar. Pode chamar vários em paralelo, cada um com um recorte claro. Fique com o raciocínio, as decisões e as edições, e confira você mesmo os achados críticos antes de agir. Se a ferramenta de agentes não estiver disponível, siga sozinho.`
 const withNote = (text: string, helper: boolean) => (helper ? `${text}\n\n${HELPER_NOTE}` : text)
+
 const stripNote = (text: string) => {
-  const i = text.indexOf(NOTE_MARK)
-  return i >= 0 ? text.slice(0, i).trimEnd() : text
+  const cuts = [NOTE_MARK, PLAN_MARK, EXEC_MARK].map(m => text.indexOf(m)).filter(i => i >= 0)
+  return cuts.length ? text.slice(0, Math.min(...cuts)).trimEnd() : text
 }
 
 // Mensagens que o Maestro acabou de enviar (ou está segurando): um reenvio igual, que o
@@ -232,7 +247,7 @@ async function refreshStatus($: Engine) {
   const last = await read($, lastRunA)
   const label = (id: string, ef: string, ultra?: boolean) => `${model(id).name}, esforço ${ef}${ultra ? ' com Ultracode' : ''}`
   const parts: string[] = []
-  if (main) parts.push(`Respondendo com ${label(main.model, main.effort, main.ultra)}`)
+  if (main) parts.push(`${main.phase === 'plan' ? 'Planejando' : main.phase === 'exec' ? 'Executando o plano' : 'Respondendo'} com ${label(main.model, main.effort, main.ultra)}`)
   else if (last) parts.push(`Última resposta com ${label(last.model, last.effort, last.ultra)}`)
   if (agents > 0) parts.push(`${agents} ${agents > 1 ? 'agentes' : 'agente'} em paralelo`)
   const waiting = tasks.filter(t => t.status === 'waiting').length
@@ -245,6 +260,35 @@ async function resetDraft($: Engine) {
   await update($, suggestionA, () => null)
   // Worktree vale por tarefa: ele muda para onde a tarefa vai, então não fica ligado para a próxima.
   await update($, choiceA, c => ({ ...c, ultra: false, helper: false, isolated: false, isOverride: false }))
+  await update($, duetoA, (d): DuetoState => (d.planOverride || d.edit !== 'plan' ? { ...d, planOverride: false, edit: 'plan' } : d))
+}
+
+// Aplica uma sugestão à escolha. No Dueto, a escolha normal é a fase de execução e a
+// fase de plano fica no estado do Dueto. Sem `force`, o que você escolheu à mão fica.
+async function applySuggestion($: Engine, s: Suggestion, o: { force?: boolean; keepUltra?: boolean } = {}) {
+  const d = await read($, duetoA)
+  const duet = d.on ? (s.duet ?? duetFor(s.model, s.effort)) : null
+  const pick: PhaseChoice = duet ? duet.exec : { model: s.model, effort: s.effort }
+  const helper = s.helper && canHelp(pick.model)
+  await update($, choiceA, c =>
+    c.isOverride && !o.force ? c : { ...c, model: pick.model, effort: pick.effort, ultra: o.keepUltra ? c.ultra : false, helper, isOverride: false },
+  )
+  if (duet)
+    await update($, duetoA, x =>
+      x.planOverride && !o.force
+        ? x
+        : { ...x, plan: duet.plan, single: duet.single, planOverride: false, edit: duet.single ? 'exec' : o.force ? 'plan' : x.edit },
+    )
+}
+
+async function toggleDueto($: Engine) {
+  await pauseHeld($)
+  const on = !(await read($, duetoA)).on
+  await update($, duetoA, (d): DuetoState => ({ ...d, on, edit: 'plan', planOverride: false }))
+  await $.store.set('dueto', on).catch(() => undefined)
+  diag($, `modo Dueto ${on ? 'ligado' : 'desligado'}`)
+  const s = await read($, suggestionA)
+  if (s) await applySuggestion($, s)
 }
 
 async function setDraft($: Engine, text: string) {
@@ -258,10 +302,15 @@ async function setDraft($: Engine, text: string) {
     if (!trimmed) await update($, choiceA, c => ({ ...c, isOverride: false }))
     return
   }
-  await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false, helper: s.helper }))
+  await applySuggestion($, s)
 }
 
-async function dispatchAgent($: Engine, prompt: string, choice: Choice): Promise<void> {
+async function dispatchAgent(
+  $: Engine,
+  prompt: string,
+  choice: Choice,
+  o: { phase?: Phase; then?: Task['then']; spawnPrompt?: string } = {},
+): Promise<void> {
   rememberLaunch(prompt)
   const effort = fitEffort(choice.model, choice.effort)
   const helper = choice.helper && canHelp(choice.model)
@@ -278,20 +327,23 @@ async function dispatchAgent($: Engine, prompt: string, choice: Choice): Promise
     startedAt: Date.now(),
     tools: 0,
     actions: [],
+    ...(o.phase ? { phase: o.phase } : {}),
+    ...(o.then ? { then: o.then } : {}),
   }
   await update($, tasksA, list => [task, ...list].slice(0, 60))
   await refreshStatus($)
 
   try {
     const r = await $.agent.spawn({
-      prompt: withNote(prompt, helper),
-      description: clip(task.title, 40),
+      prompt: o.spawnPrompt ?? withNote(prompt, helper),
+      description: clip(`${o.phase === 'plan' ? 'Plano: ' : o.phase === 'exec' ? 'Execução: ' : ''}${task.title}`, 40),
       subagentType: `${AGENT}${agentType(choice.model, effort, choice.isolated)}`,
     })
     if (r.deny !== undefined) {
       await patchTask($, task.id, t => ({ ...t, status: 'error', error: r.deny, endedAt: Date.now() }))
     } else {
       const agentId = r.agentId
+      diag($, `agente iniciado${o.phase ? ` (dueto, ${o.phase === 'plan' ? 'plano' : 'execução'})` : ''}: ${choice.model}/${effort} id ${agentId ?? 'desconhecido'}`)
       const pending = agentId ? (early.get(agentId) ?? []) : []
       if (agentId) early.delete(agentId)
       await patchTask($, task.id, t => ({
@@ -356,12 +408,144 @@ function ultraSkippedToast($: Engine, choice: Choice, effort: Effort) {
 // Envia de verdade: na conversa (se livre) ou como agente paralelo, conforme o modo.
 // `text` é a parte escrita pela pessoa (decide e casa com o turno); `raw`, quando
 // vem, é a mensagem inteira, com os blocos que o app anexou, e é o que volta à conversa.
-async function launch($: Engine, text: string, choice: Choice, raw = text): Promise<'main' | 'agent'> {
+// Dueto num agente paralelo: o agente de plano investiga e, quando termina, o Maestro
+// despacha o agente de execução com o plano inteiro (ver continueDuet).
+async function dispatchPlanner($: Engine, text: string, choice: Choice, plan: PhaseChoice) {
+  const effort = fitEffort(choice.model, choice.effort)
+  const planEffort = fitEffort(plan.model, plan.effort)
+  const planHelper = choice.helper && canHelp(plan.model)
+  await dispatchAgent(
+    $,
+    text,
+    { model: plan.model, effort: planEffort, ultra: false, isOverride: false, isolated: false, helper: planHelper },
+    {
+      phase: 'plan',
+      then: { model: choice.model, effort, helper: choice.helper && canHelp(choice.model), isolated: choice.isolated },
+      spawnPrompt: withPlan(withNote(text, planHelper)),
+    },
+  )
+}
+
+const duetStarted = new Set<string>()
+async function continueDuet($: Engine, id: string) {
+  if (duetStarted.has(id)) return
+  const t = (await read($, tasksA)).find(x => x.id === id)
+  if (!t || t.phase !== 'plan' || !t.then || t.status !== 'done') return
+  duetStarted.add(id)
+  const then = t.then
+  await patchTask($, id, x => ({ ...x, then: undefined }))
+  const plan = (t.answer || t.output || '').trim()
+  if (plan.length < 40) {
+    $.ui.toast('Dueto: o agente de plano terminou sem um plano; a execução não foi iniciada.', { timeoutMs: 10000 })
+    diag($, 'dueto (agente): plano vazio, execução não iniciada')
+    return
+  }
+  diag($, `dueto (agente): plano pronto (${plan.length} letras), execução com ${then.model}/${then.effort}`)
+  $.ui.toast(`Plano pronto (${model(t.model).name}). Execução iniciada com ${model(then.model).name}, esforço ${then.effort}.`, { timeoutMs: 8000 })
+  await dispatchAgent(
+    $,
+    t.prompt,
+    { model: then.model, effort: then.effort, ultra: false, isOverride: false, isolated: then.isolated, helper: then.helper },
+    { phase: 'exec', spawnPrompt: execAgentPrompt(withNote(t.prompt, then.helper), plan) },
+  )
+}
+
+// Dueto na conversa, fase 2: o modelo de execução entra na mesma conversa, com o plano
+// e todo o contexto da investigação logo acima. `extra` é um recado seu para a execução.
+async function launchExec($: Engine, flowId: string, choice: Choice, extra = '') {
+  const flow = await read($, flowA)
+  if (!flow || flow.id !== flowId) return
+  await update($, flowA, () => null)
+  const effort = fitEffort(choice.model, choice.effort)
+  const ultraOn = await ensureUltra($, choice.ultra)
+  const helper = choice.helper && canHelp(choice.model)
+  const text = `${EXEC_HEAD}${clip(flow.text, 400)}`
+  const pending: Pending = { text, model: choice.model, effort, ultra: choice.ultra && ultraOn, helper, at: Date.now(), phase: 'exec', flowId }
+  await queueMain($, pending)
+  rememberLaunch(text)
+  diag($, `dueto: executa na conversa com ${choice.model}/${effort}${pending.ultra ? ' ultracode' : ''}${helper ? ' +apoio' : ''} "${clip(flow.text, 40)}"`)
+  try {
+    const note = extra.trim() ? `${EXEC_NOTE} Recado do usuário para a execução: ${extra.trim()}` : EXEC_NOTE
+    await $.prompt.submit({ text: `${withNote(text, helper)}\n\n${note}`, asUser: true })
+  } catch (err) {
+    await dropPending($, pending)
+    diag($, `ERRO ao enviar a execução: ${errText(err)}`)
+    $.ui.toast(`Não consegui iniciar a execução do plano (${clip(err instanceof Error ? err.message : String(err), 80)})`)
+  }
+}
+
+// O turno de plano terminou: pergunta para você, plano pronto (segura a execução para
+// você confirmar) ou interrompido (nada roda).
+async function planFinished($: Engine, flowId: string, reason: string, answer: string) {
+  const flow = await read($, flowA)
+  if (!flow || flow.id !== flowId) return
+  if (reason !== 'answer') {
+    await update($, flowA, () => null)
+    diag($, `dueto: plano interrompido (${reason}), execução cancelada`)
+    $.ui.toast('Dueto: o plano foi interrompido; a execução não vai rodar.', { timeoutMs: 8000 })
+    return
+  }
+  const question = answer.includes(PLAN_DONE) ? undefined : questionIn(answer)
+  if (question) {
+    await update($, flowA, (f): Flow | null => (f && f.id === flowId ? { ...f, stage: 'asking' } : f))
+    diag($, 'dueto: o plano parou numa pergunta')
+    $.ui.toast('Dueto: o plano parou numa pergunta. Responda na conversa; a resposta volta para o modelo de plano.', { timeoutMs: 12000 })
+    return
+  }
+  await update($, flowA, (f): Flow | null => (f && f.id === flowId ? { ...f, stage: 'ready' } : f))
+  const exec: Choice = { model: flow.exec.model, effort: flow.exec.effort, ultra: flow.exec.ultra, helper: flow.exec.helper, isOverride: false, isolated: false }
+  await update($, choiceA, () => exec)
+  await update($, duetoA, (d): DuetoState => ({ ...d, plan: flow.plan, single: false, edit: 'exec' }))
+  const gate = (await read($, confirmA)) && !(await read($, collapsedA)) && !(await read($, heldA)) && (await hasBand($, true))
+  diag($, `dueto: plano pronto, execução ${gate ? 'segurada para confirmar' : 'direto'} com ${exec.model}/${exec.effort}`)
+  if (gate) {
+    const since = await $.clock.now()
+    await update($, heldA, () => ({ id: uid(), text: flow.text, thinking: false, paused: false, secondsLeft: null, since, kind: 'exec' as const, flowId }))
+    await update($, suggestionA, () => null)
+    return
+  }
+  await launchExec($, flowId, exec)
+}
+
+async function launch($: Engine, text: string, choice: Choice, raw = text, plan: PhaseChoice | null = null): Promise<'main' | 'agent'> {
   const mode = await read($, modeA)
   const busy = await mainIsBusy($)
   const route = resolveRoute(mode, busy, choice.isolated)
   // O Ultracode não mexe no esforço: liga os fluxos de trabalho e o esforço fica o escolhido.
   const effort: Effort = fitEffort(choice.model, choice.effort)
+  if (plan) {
+    // Dueto: primeiro o plano; a execução vem depois, com o plano e o contexto.
+    if (route === 'agent') {
+      if (choice.ultra) ultraSkippedToast($, choice, effort)
+      await dispatchPlanner($, text, choice, plan)
+      return 'agent'
+    }
+    await ensureUltra($, false)
+    const planEffort = fitEffort(plan.model, plan.effort)
+    const planHelper = choice.helper && canHelp(plan.model)
+    const flow: Flow = {
+      id: uid(),
+      text,
+      plan: { model: plan.model, effort: planEffort },
+      exec: { model: choice.model, effort, ultra: choice.ultra, helper: choice.helper && canHelp(choice.model) },
+      stage: 'planning',
+      at: Date.now(),
+    }
+    await update($, flowA, () => flow)
+    const pendingPlan: Pending = { text, model: plan.model, effort: planEffort, ultra: false, helper: planHelper, at: Date.now(), phase: 'plan', flowId: flow.id }
+    await queueMain($, pendingPlan)
+    rememberLaunch(text)
+    diag($, `dueto: planeja na conversa com ${plan.model}/${planEffort}, executa depois com ${choice.model}/${effort} "${clip(text, 40)}"`)
+    try {
+      await $.prompt.submit({ text: withPlan(withNote(raw, planHelper)), asUser: true })
+    } catch (err) {
+      await dropPending($, pendingPlan)
+      await update($, flowA, () => null)
+      diag($, `ERRO ao enviar o plano à conversa: ${errText(err)}`)
+      $.ui.toast(`Não consegui enviar à conversa (${clip(err instanceof Error ? err.message : String(err), 80)})`)
+    }
+    return 'main'
+  }
   if (route === 'agent') {
     // Ultracode é da conversa principal; um agente paralelo roda só com o esforço escolhido.
     if (choice.ultra) ultraSkippedToast($, choice, effort)
@@ -390,8 +574,13 @@ async function fireHeld($: Engine, id: string) {
   if (!h || h.id !== id) return
   await update($, heldA, () => null)
   const choice = await read($, choiceA)
+  const d = await read($, duetoA)
   await resetDraft($)
-  await launch($, h.text, choice, h.raw ?? h.text)
+  if (h.kind === 'exec') {
+    if (h.flowId) await launchExec($, h.flowId, choice)
+    return
+  }
+  await launch($, h.text, choice, h.raw ?? h.text, d.on && !d.single ? d.plan : null)
 }
 
 async function cancelHeld($: Engine) {
@@ -399,6 +588,13 @@ async function cancelHeld($: Engine) {
   if (!h) return
   await update($, heldA, () => null)
   await resetDraft($)
+  if (h.kind === 'exec') {
+    // O plano fica na conversa; só a execução automática é cancelada.
+    await update($, flowA, () => null)
+    diag($, 'dueto: execução cancelada por você')
+    $.ui.toast('Execução cancelada. O plano continua na conversa: para executar, peça ali mesmo.', { timeoutMs: 8000 })
+    return
+  }
   try {
     // No terminal devolve o texto ao campo; no app desktop o campo é do app e isto é recusado.
     await $.prompt.fill({ text: h.text, mode: 'replace' })
@@ -425,7 +621,7 @@ async function refineHeld($: Engine, id: string, text: string, base: Suggestion 
       const cur = await read($, heldA)
       if (s && cur && cur.id === id) {
         await update($, suggestionA, () => s)
-        await update($, choiceA, c => (c.isOverride ? c : { ...c, model: s.model, effort: s.effort, ultra: false, helper: s.helper }))
+        await applySuggestion($, s)
       } else if (cur && cur.id === id) {
         // Sem a Haiku vale a heurística, que é mais grosseira: avisa para você conferir.
         $.ui.toast('A Haiku não respondeu a tempo; vale a sugestão local. Confira o modelo antes de enviar.', { timeoutMs: 6000 })
@@ -447,19 +643,32 @@ async function holdTask($: Engine, text: string, raw = text) {
   await update($, heldA, () => ({ id, text, thinking: true, paused: false, secondsLeft: null, raw, since }))
   await update($, draftA, () => text)
   await update($, suggestionA, () => base)
-  if (base)
-    await update($, choiceA, c => ({ ...c, model: base.model, effort: base.effort, ultra: false, helper: base.helper, isOverride: false }))
+  if (base) await applySuggestion($, base, { force: true })
   void refineHeld($, id, text, base)
+}
+
+// A barra está ajustando a fase de plano (Dueto ligado, tarefa em duas fases, fase 1 marcada)?
+async function editingPlan($: Engine): Promise<boolean> {
+  const d = await read($, duetoA)
+  return d.on && !d.single && d.edit === 'plan' && (await read($, heldA))?.kind !== 'exec'
 }
 
 async function pickModel($: Engine, id: ModelId) {
   await pauseHeld($)
   const suggestion = await read($, suggestionA)
+  if (await editingPlan($)) {
+    const sp = suggestion?.duet?.plan
+    await update($, duetoA, (d): DuetoState => ({ ...d, plan: { model: id, effort: sp && sp.model === id ? sp.effort : capAuto(id, model(id).defaultEffort) }, planOverride: true }))
+    await update($, choiceA, c => ({ ...c, isOverride: true }))
+    return
+  }
+  // No Dueto a escolha normal é a fase de execução: a sugestão dela é a que conta.
+  const sx = (await read($, duetoA)).on ? suggestion?.duet?.exec : suggestion
   await update($, choiceA, c => ({
     ...c,
     model: id,
     // Trocar de modelo não sobe o esforço sozinho: Opus e Fable entram em medium.
-    effort: suggestion && suggestion.model === id ? suggestion.effort : capAuto(id, model(id).defaultEffort),
+    effort: sx && sx.model === id ? sx.effort : capAuto(id, model(id).defaultEffort),
     // O apoio só existe acima da Haiku; ao trocar, segue a sugestão para aquele modelo.
     helper: canHelp(id) && (suggestion && suggestion.model === id ? suggestion.helper : c.helper),
     isOverride: true,
@@ -556,7 +765,7 @@ async function askHaiku($: Engine) {
     const s = r.isAnswered ? parseAi(r.text, base) : null
     if (s) {
       await update($, suggestionA, () => s)
-      await update($, choiceA, c => ({ ...c, model: s.model, effort: s.effort, helper: s.helper, isOverride: false }))
+      await applySuggestion($, s, { force: true, keepUltra: true })
     } else {
       $.ui.toast('O Haiku não respondeu em formato válido; mantive a sugestão local')
     }
@@ -608,10 +817,12 @@ async function registerMainTask(
   effort: unknown,
   ultra: boolean,
   helper: boolean,
+  phase?: Phase,
 ) {
   const raw = turnText.get(turnId)
   if (raw === undefined) return
-  const text = stripNote(humanPart(raw))
+  const shown = stripNote(humanPart(raw))
+  const text = phase === 'exec' && shown.startsWith(EXEC_HEAD) ? shown.slice(EXEC_HEAD.length) : shown
   if (!text) return
   const id = `main-${turnId}`
   if ((await read($, tasksA)).some(t => t.id === id)) return
@@ -631,6 +842,7 @@ async function registerMainTask(
     startedAt: Date.now(),
     tools: 0,
     actions: [],
+    ...(phase ? { phase } : {}),
   }
   currentMain = id
   await update($, tasksA, list => [task, ...list].slice(0, 60))
@@ -676,6 +888,7 @@ async function recordHistory($: Engine, t: Task) {
     helperCache: t.helperCache ?? 0,
     cost: c.cost,
     costSolo: c.solo,
+    ...(t.phase ? { phase: t.phase } : {}),
   }
   try {
     const prev = (await $.store.get('history')) as HistoryEntry[] | undefined
@@ -786,6 +999,15 @@ async function report($: Engine): Promise<string> {
     )
     return `| ${k} | ${g.length} | ${Math.round((100 * ok) / g.length)}% | ${fmtDur(avg(g.map(e => e.ms)))} | ${fmtUsd(avg(g.map(e => e.cost)))} | ${k.includes('apoio') ? `${Math.round(share * 100)}% na Haiku, economia de ${fmtUsd(avg(g.map(e => e.costSolo - e.cost)))}` : ''} |`
   })
+  // Dueto: quanto custou, em média, cada fase.
+  const plans = list.filter(e => e.phase === 'plan')
+  const execs = list.filter(e => e.phase === 'exec')
+  const duetLine =
+    plans.length + execs.length > 0
+      ? [
+          `Dueto: ${plans.length} ${plans.length === 1 ? 'plano' : 'planos'} (custo médio ${fmtUsd(avg(plans.map(e => e.cost)))}, tempo médio ${fmtDur(avg(plans.map(e => e.ms)))}) e ${execs.length} ${execs.length === 1 ? 'execução' : 'execuções'} (custo médio ${fmtUsd(avg(execs.map(e => e.cost)))}, tempo médio ${fmtDur(avg(execs.map(e => e.ms)))}).`,
+        ]
+      : []
   return [
     `**Relatório do Maestro** (${list.length} tarefas encerradas, as mais recentes ${HISTORY_MAX} ficam guardadas)`,
     '',
@@ -794,6 +1016,7 @@ async function report($: Engine): Promise<string> {
     ...lines,
     '',
     `Custo estimado no total: ${fmtUsd(total)}. Sem o apoio, as mesmas tarefas teriam custado cerca de ${fmtUsd(solo)}.`,
+    ...duetLine,
     'Estimativa pelos preços da API por milhão de tokens (models.ts); assinaturas cobram de outro jeito, então use como comparação entre modelos.',
   ].join('\n')
 }
@@ -878,6 +1101,13 @@ export const register: Register = on => {
     if (savedMode === 'auto' || savedMode === 'here' || savedMode === 'agent') await update($, modeA, () => savedMode)
     // A contenção sempre começa ligada. Antes o "desligado" ficava gravado para sempre: um
     // clique sem querer em "Confirmar envio" fazia toda sessão nova passar sem contenção.
+    if ((await $.store.get('dueto')) === true) await update($, duetoA, (d): DuetoState => ({ ...d, on: true }))
+    // Uma tarefa em duas fases esquecida de uma sessão muito antiga não segue adiante.
+    const oldFlow: Flow | null = await read($, flowA)
+    if (oldFlow && Date.now() - oldFlow.at > FLOW_STALE_MS) {
+      await update($, flowA, () => null)
+      await update($, heldA, h => (h?.kind === 'exec' ? null : h))
+    }
     await update($, confirmA, () => true)
     if ((await $.store.get('confirm')) === false) {
       await $.store.set('confirm', true)
@@ -1002,8 +1232,9 @@ export const register: Register = on => {
                 if (question) {
                   $.ui.toast(`Agente precisa de você (${model(t.model).name}): ${clip(question.replace(/\s+/g, ' '), 110)}`, { timeoutMs: 15000 })
                 } else {
+                  void continueDuet($, t.id).catch(() => undefined)
                   const summary = await finishTask($, t.id).catch(() => undefined)
-                  $.ui.toast(`Agente concluiu (${model(t.model).name}): ${clip(summary ?? t.title, 90)}`)
+                  if (cur.phase !== 'plan') $.ui.toast(`Agente concluiu (${model(t.model).name}): ${clip(summary ?? t.title, 90)}`)
                 }
               }
             }
@@ -1070,8 +1301,14 @@ export const register: Register = on => {
       isolated: (await read($, choiceA)).isolated,
       helper: s?.helper ?? false,
     }
-    await dispatchAgent($, prompt, choice)
+    const duet = (await read($, duetoA)).on ? (s?.duet ?? duetFor(choice.model, choice.effort)) : null
     await update($, collapsedA, () => false)
+    if (duet && !duet.single) {
+      const exec: Choice = { ...choice, model: duet.exec.model, effort: duet.exec.effort, helper: choice.helper && canHelp(duet.exec.model) }
+      await dispatchPlanner($, prompt, exec, duet.plan)
+      return { text: `Dueto em paralelo: ${model(duet.plan.model).name} · ${duet.plan.effort} planeja, ${model(exec.model).name} · ${exec.effort} executa.` }
+    }
+    await dispatchAgent($, prompt, choice)
     return { text: `Agente em paralelo: ${model(choice.model).name} · ${choice.effort}${choice.helper ? ' com apoio Haiku' : ''}.` }
   })
 
@@ -1091,8 +1328,29 @@ export const register: Register = on => {
       logSubmit($, kind, text || e.text.trim(), e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `outra origem (${kind})` : 'só aviso do sistema', extra)
       return next(e)
     }
+    // Dueto: o plano parou numa pergunta e esta é a sua resposta. Ela volta para o modelo
+    // de plano, que continua de onde parou.
+    const flow: Flow | null = await read($, flowA)
+    if (flow && flow.stage === 'asking' && Date.now() - flow.at < FLOW_STALE_MS) {
+      await update($, flowA, (f): Flow | null => (f ? { ...f, stage: 'planning' } : f))
+      const helper = flow.exec.helper && canHelp(flow.plan.model)
+      await queueMain($, { text, model: flow.plan.model, effort: flow.plan.effort, ultra: false, helper, at: Date.now(), phase: 'plan', flowId: flow.id })
+      logSubmit($, kind, text, `dueto: resposta ao plano, segue com ${flow.plan.model}/${flow.plan.effort}`, extra)
+      return next({ ...e, text: withPlan(e.text) })
+    }
     // O app reenviou uma mensagem que o Maestro já está segurando ou acabou de enviar.
     const heldNow = await read($, heldA)
+    // Dueto: com a execução à espera, uma mensagem curta sua é um recado para ela
+    // ("pode seguir", "pule o passo 3"): a execução começa já, levando o recado.
+    if (heldNow?.kind === 'exec' && heldNow.flowId && !isTaskText(text) && (e.attachments?.length ?? 0) === 0) {
+      const flowId = heldNow.flowId
+      const choiceNow = await read($, choiceA)
+      await update($, heldA, () => null)
+      await resetDraft($)
+      logSubmit($, kind, text, 'dueto: recado para a execução do plano', extra)
+      $.clock.after(30, () => void launchExec($, flowId, choiceNow, text).catch(() => undefined))
+      return { drop: 'Maestro: seu recado seguiu junto com a execução do plano.' }
+    }
     if (heldNow && norm(heldNow.text) === norm(text)) {
       logSubmit($, kind, text, 'repetida: já está na barra, descartada', extra)
       return { drop: 'Maestro: esta mensagem já está na barra, aguardando sua confirmação.' }
@@ -1176,6 +1434,20 @@ export const register: Register = on => {
     const choice: Choice =
       stored.isOverride || !fresh ? stored : { ...stored, model: fresh.model, effort: fresh.effort, ultra: false, helper: fresh.helper }
     const route = resolveRoute(await read($, modeA), await mainIsBusy($), choice.isolated)
+    // Dueto sem contenção: o plano sai logo em seguida, pelo mesmo caminho da barra.
+    const dNow: DuetoState = await read($, duetoA)
+    if (dNow.on) {
+      const duet = stored.isOverride || !fresh ? null : (fresh.duet ?? duetFor(fresh.model, fresh.effort))
+      const plan: PhaseChoice | null = duet ? (duet.single ? null : duet.plan) : dNow.single ? null : dNow.plan
+      if (plan) {
+        const exec: Choice = duet ? { ...choice, model: duet.exec.model, effort: duet.exec.effort, helper: choice.helper && canHelp(duet.exec.model) } : choice
+        await resetDraft($)
+        $.clock.after(30, () => void launch($, text, exec, e.text, plan).catch(() => undefined))
+        return {
+          drop: `Maestro (Dueto): ${model(plan.model).name}, esforço ${plan.effort}, planeja; ${model(exec.model).name}, esforço ${fitEffort(exec.model, exec.effort)}, executa${route === 'agent' ? ', em paralelo' : ''}.`,
+        }
+      }
+    }
     await resetDraft($)
     if (route === 'agent') {
       if (choice.ultra) ultraSkippedToast($, choice, fitEffort(choice.model, choice.effort))
@@ -1216,12 +1488,20 @@ export const register: Register = on => {
     const p = human ? await takeMain($, human) : undefined
     diag(
       $,
-      `turno ${e.turnId.slice(0, 6)} começa: ${p ? `escolha ${p.model}/${p.effort}` : `sem escolha (segue o modelo da sessão; à espera: ${(await read($, pendingA)).length})`} "${clip(human || e.text, 40)}"`,
+      `turno ${e.turnId.slice(0, 6)} começa: ${p ? `escolha ${p.model}/${p.effort}${p.phase ? ` (dueto, ${p.phase === 'plan' ? 'plano' : 'execução'})` : ''}` : `sem escolha (segue o modelo da sessão; à espera: ${(await read($, pendingA)).length})`} "${clip(human || e.text, 40)}"`,
     )
     if (p) {
-      await setTurn($, e.turnId, { model: p.model, effort: p.effort, ultra: p.ultra, helper: p.helper, at: Date.now() })
+      await setTurn($, e.turnId, {
+        model: p.model,
+        effort: p.effort,
+        ultra: p.ultra,
+        helper: p.helper,
+        at: Date.now(),
+        ...(p.phase ? { phase: p.phase } : {}),
+        ...(p.flowId ? { flowId: p.flowId } : {}),
+      })
       await update($, lastRunA, () => ({ model: p.model, effort: p.effort, ultra: p.ultra, isLive: true }) as LastRun)
-      $.ui.toast(`Respondendo com ${model(p.model).name}, esforço ${p.effort}${p.ultra ? ' com Ultracode' : ''}${p.helper ? ', com apoio Haiku' : ''}`, {
+      $.ui.toast(`${p.phase === 'plan' ? 'Planejando' : p.phase === 'exec' ? 'Executando o plano' : 'Respondendo'} com ${model(p.model).name}, esforço ${p.effort}${p.ultra ? ' com Ultracode' : ''}${p.helper ? ', com apoio Haiku' : ''}`, {
         timeoutMs: 3000,
       })
     }
@@ -1242,7 +1522,7 @@ export const register: Register = on => {
     } else if (e.index % 5 === 0) void update($, beatA, () => Date.now()).catch(() => undefined)
     if (e.index === 0) {
       try {
-        await registerMainTask($, e.turnId, c ? c.model : family(e.model), c ? c.effort : e.effort, c?.ultra ?? false, c?.helper ?? false)
+        await registerMainTask($, e.turnId, c ? c.model : family(e.model), c ? c.effort : e.effort, c?.ultra ?? false, c?.helper ?? false, c?.phase)
       } catch {
         // só observa
       }
@@ -1362,6 +1642,13 @@ export const register: Register = on => {
         if (currentMain === id) currentMain = null
         if (c) await update($, lastRunA, () => ({ model: c.model, effort: c.effort, ultra: c.ultra, isLive: false }) as LastRun)
         await refreshStatus($)
+        // Dueto: fim do turno de plano. A execução (ou a contenção dela) vem logo depois
+        // de o turno fechar, fora deste hook.
+        if (c?.phase === 'plan' && c.flowId) {
+          const flowId = c.flowId
+          const answer = e.answer ?? ''
+          $.clock.after(60, () => void planFinished($, flowId, e.reason, answer).catch(err => diag($, `ERRO ao fechar o plano: ${errText(err)}`)))
+        }
         return next(e)
       }
       const tasks = await read($, tasksA)
@@ -1375,6 +1662,7 @@ export const register: Register = on => {
           cacheRead: (t.cacheRead ?? 0) + cacheRead,
           answer: e.answer || t.answer,
         }))
+        void continueDuet($, task.id).catch(() => undefined)
       } else if (task && task.status !== 'stopped') {
         doneSeen.delete(task.id)
         // Terminou com uma pergunta para você: fica aguardando, não concluída.
@@ -1397,6 +1685,11 @@ export const register: Register = on => {
         await refreshStatus($)
         if (question) {
           $.ui.toast(`Agente precisa de você (${model(task.model).name}): ${clip(question.replace(/\s+/g, ' '), 110)}`, { timeoutMs: 15000 })
+          return next(e)
+        }
+        if (status === 'done' && task.phase === 'plan') {
+          void finishTask($, task.id).catch(() => undefined)
+          await continueDuet($, task.id)
           return next(e)
         }
         const what = status === 'done' ? 'Agente concluiu' : status === 'stopped' ? 'Agente parado' : 'Agente com erro'
@@ -1476,9 +1769,23 @@ export const register: Register = on => {
     const choice: Choice = await read($, choiceA)
     const aiBusy = await read($, aiBusyA)
     const held = await read($, heldA)
+    const dueto: DuetoState = await read($, duetoA)
+    const flow: Flow | null = await read($, flowA)
 
-    const sel = model(choice.model)
-    const effort = fitEffort(choice.model, choice.effort)
+    // Dueto: com a fase de plano marcada, os cartões e o esforço ajustam o plano; a
+    // escolha normal é sempre a fase de execução.
+    const duo = dueto.on
+    const twoPhase = duo && !dueto.single
+    const execHeld = held?.kind === 'exec'
+    const editPlan = twoPhase && dueto.edit === 'plan' && !execHeld
+    const active: PhaseChoice = editPlan ? dueto.plan : choice
+    const planEffort = fitEffort(dueto.plan.model, dueto.plan.effort)
+    const execEffort = fitEffort(choice.model, choice.effort)
+    const brand = duo ? '◆◆ Maestro Dueto' : '◆ Maestro'
+    const brandColor = duo ? DUO : 'claude'
+
+    const sel = model(active.model)
+    const effort = fitEffort(active.model, active.effort)
     const ultra = choice.ultra
     const running = tasks.filter(isLive).length
     const doneCount = tasks.filter(t => t.status === 'done').length
@@ -1568,7 +1875,7 @@ export const register: Register = on => {
           <Text dimColor>{elapsed(t).padStart(6)}</Text>
           <Button
             key={`v-${t.id}`}
-            label={fit(`${t.kind === 'main' ? 'Conversa · ' : ''}${t.title}`, titleCells - Math.ceil(extra / 2))}
+            label={fit(`${t.phase === 'plan' ? 'Plano · ' : t.phase === 'exec' ? 'Execução · ' : t.kind === 'main' ? 'Conversa · ' : ''}${t.title}`, titleCells - Math.ceil(extra / 2))}
             plain
             onPress={() => update($, viewA, () => (fromList ? `${LIST_VIEW}/${t.id}` : t.id))}
           />
@@ -1606,9 +1913,11 @@ export const register: Register = on => {
       const info = `${mode === 'auto' ? 'automático' : mode === 'here' ? 'esta conversa' : 'agente paralelo'}${running ? ` · ${running} em andamento` : ''}${held ? ' · aguardando envio' : ''}`
       return (
         <Box flexDirection="row" gap={1} alignItems="center">
-          <Text color="claude" bold>◆ Maestro</Text>
-          {pill(choice.model, effort, 'pill-c', ultra, choice.helper)}
-          <Text dimColor>{fit(info, cols - 40)}</Text>
+          <Text color={brandColor} bold>{brand}</Text>
+          {twoPhase && pill(dueto.plan.model, planEffort, 'pill-cp')}
+          {twoPhase && <Text color={DUO} bold>→</Text>}
+          {pill(choice.model, execEffort, 'pill-c', ultra, choice.helper)}
+          <Text dimColor>{fit(info, cols - (twoPhase ? 68 : duo ? 48 : 40))}</Text>
           <Box flexGrow={1} />
           <Button key="expand" label="Abrir" onPress={() => update($, collapsedA, () => false)} />
         </Box>
@@ -1853,6 +2162,10 @@ export const register: Register = on => {
     // ── Barra completa ──────────────────────────────────────────────────
     const pickEffort = (ef: Effort) => {
       void pauseHeld($)
+      if (editPlan) {
+        void update($, duetoA, (d): DuetoState => ({ ...d, plan: { ...d.plan, effort: ef }, planOverride: true }))
+        return update($, choiceA, c => ({ ...c, isOverride: true }))
+      }
       // Trocar o nível não desliga o Ultracode: ele vale em qualquer esforço.
       return update($, choiceA, c => ({ ...c, effort: ef, isOverride: true }))
     }
@@ -1861,12 +2174,9 @@ export const register: Register = on => {
       // Liga ou desliga os fluxos de trabalho; o esforço escolhido continua o mesmo.
       return update($, choiceA, c => ({ ...c, ultra: !c.ultra, isOverride: true }))
     }
-    const resetChoice = () =>
-      update($, choiceA, c =>
-        suggestion
-        ? { ...c, model: suggestion.model, effort: suggestion.effort, helper: suggestion.helper, ultra: false, isOverride: false }
-        : { ...c, isOverride: false },
-      )
+    const resetChoice = () => (suggestion ? applySuggestion($, suggestion, { force: true }) : update($, choiceA, c => ({ ...c, isOverride: false })))
+    // A sugestão para a fase que a barra está ajustando.
+    const sugModel: ModelId | undefined = !suggestion ? undefined : editPlan ? suggestion.duet?.plan.model : duo ? (suggestion.duet?.exec.model ?? suggestion.model) : suggestion.model
 
     const full = rowsMax >= 11 && cols >= 72
     const wide = cols >= 112
@@ -1892,11 +2202,15 @@ export const register: Register = on => {
     // Texto de estado no cabeçalho.
     let status: string
     if (held?.thinking) status = 'Consultando o Haiku para escolher o modelo…'
+    else if (execHeld) status = 'Plano pronto: revise na conversa. A execução leva o plano e o contexto'
     else if (suggestion) {
       status = `${suggestion.source === 'haiku' ? 'Haiku sugere' : 'Sugestão'}: ${suggestion.reasons.join(' · ')}`
-    } else if (mainBusy && mode === 'auto') status = 'Conversa ocupada: a próxima tarefa vai para um agente paralelo'
+    } else if (flow?.stage === 'asking') status = 'O plano parou numa pergunta: responda na conversa, ela volta para o modelo de plano'
+    else if (flow?.stage === 'planning') status = `Planejando com ${model(flow.plan.model).name}; a execução segue com ${model(flow.exec.model).name}`
+    else if (mainBusy && mode === 'auto') status = 'Conversa ocupada: a próxima tarefa vai para um agente paralelo'
+    else if (duo) status = 'Envie a tarefa no campo abaixo: eu sugiro quem planeja e quem executa'
     else status = 'Envie a tarefa no campo abaixo: eu sugiro modelo e esforço antes de rodar'
-    const statusCells = cols - 2 - 12 - 14 - (wide ? 16 : 0) - 4
+    const statusCells = cols - 2 - 12 - 14 - (wide ? 16 : 0) - 4 - (duo ? 19 : 9)
 
     const modeButton = (id: Mode): RenderElement => (
       <Button
@@ -1913,8 +2227,8 @@ export const register: Register = on => {
     const cardCells = Math.floor((cols - 2 - cardGap * 3) / 4)
     const inner = Math.max(8, cardCells - 4)
     const card = (m: (typeof MODELS)[number]): RenderElement => {
-      const isSel = choice.model === m.id
-      const isSug = suggestion?.model === m.id
+      const isSel = active.model === m.id
+      const isSug = sugModel === m.id
       const fitv = suggestion?.fits[m.id]
       const barN = Math.max(3, inner - 11)
       const filled = fitv === undefined ? 0 : Math.round((fitv / 100) * barN)
@@ -1967,7 +2281,7 @@ export const register: Register = on => {
     // O envio em espera tem contorno (duas linhas); no desktop o conteúdo cabe numa linha.
     const heldOneRow = isDesktop
     const heldRows = held ? (heldOneRow ? 3 : 4) : 0
-    const base = 1 + (full ? (tiles ? 2 : 4) : 1) + 1 + 1 + heldRows
+    const base = 1 + (duo ? 1 : 0) + (full ? (tiles ? 2 : 4) : 1) + 1 + 1 + heldRows
     // A barra mostra só a tarefa mais recente e, abaixo, o acesso à lista completa.
     // Durante a espera, só a linha da tarefa: a espera dura segundos.
     // Durante a espera, a linha da tarefa só aparece se sobrar altura depois das margens.
@@ -1992,23 +2306,28 @@ export const register: Register = on => {
       }
     } else heldShown = null
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
+    // O que acontece quando a contagem acaba: no Dueto, primeiro o plano, depois a execução.
+    const heldVerb = execHeld ? 'executa' : twoPhase ? 'planeja' : 'envia'
+    const heldColor = duo ? DUO : sel.color
+    const heldText = held ? (execHeld ? `Executar o plano: ${held.text}` : held.text) : ''
+    const sendLabel = (counting: boolean) => (execHeld ? (counting ? 'Executar agora' : 'Executar') : counting ? 'Enviar agora' : 'Enviar')
     const heldState = !held
       ? ''
       : held.thinking
         ? 'consultando o Haiku…'
         : held.secondsLeft !== null
-          ? `envia em ${held.secondsLeft}s`
+          ? `${heldVerb} em ${held.secondsLeft}s`
           : held.paused
             ? 'aguardando você'
-            : `envia em ${COUNTDOWN}s`
-    const heldDest = `→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (sem Ultracode em paralelo)' : ''}`
+            : `${heldVerb} em ${COUNTDOWN}s`
+    const heldDest = execHeld ? '→ esta conversa' : `→ ${route === 'agent' ? 'agente paralelo' : 'esta conversa'}${destNote}${ultra && route === 'agent' ? ' (sem Ultracode em paralelo)' : ''}`
     // Na linha única, o destino só aparece no modo Automático (nos outros, o botão já diz).
     const helperOn = choice.helper && canHelp(choice.model)
     // Na linha única do desktop, o destino vai curto quando a janela é estreita, e o
     // apoio vira um "+ Haiku" na cor da Haiku: sobra espaço para o título da tarefa.
     const shortDest = `→ ${route === 'agent' ? 'em paralelo' : 'aqui'}${ultra && route === 'agent' ? ' (sem Ultracode)' : ''}`
     const heldInfo =
-      mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${cols >= 105 ? heldDest : shortDest}` : heldState
+      execHeld ? heldState : mode === 'auto' || (ultra && route === 'agent') ? `${heldState} ${cols >= 105 ? heldDest : shortDest}` : heldState
     const helperTag = helperOn ? '+ Haiku' : ''
     const HELD_BAR = 8
     const barFilled = Math.round((left / COUNTDOWN) * HELD_BAR)
@@ -2019,18 +2338,76 @@ export const register: Register = on => {
       <Box flexDirection="column" paddingX={1}>
         {/* cabeçalho: marca e estado */}
         <Box flexDirection="row" gap={2} alignItems="center">
-          <Text color="claude" bold>◆ Maestro</Text>
+          <Text color={brandColor} bold>{brand}</Text>
           <Text dimColor>{fit(status, statusCells)}</Text>
           <Box flexGrow={1} />
+          {/* Dueto: um modelo planeja, outro executa o plano */}
+          <Button key="dueto" label={duo ? 'Dueto ✓' : 'Dueto'} variant={duo ? 'primary' : undefined} dimColor={!duo} onPress={() => toggleDueto($)} />
           {wide && (
             <Button key="confirm" label={confirm ? 'Confirmar envio ✓' : 'Confirmar envio'} dimColor={!confirm} onPress={() => setConfirm($, !confirm)} />
           )}
           <Button key="collapse" label="Recolher" role="dismiss" dimColor onPress={() => update($, collapsedA, () => true)} />
         </Box>
 
+        {/* Dueto: as duas fases; a marcada é a que os cartões e o esforço ajustam */}
+        {duo && (
+          <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapCards}>
+            <Box width={9}>
+              <Text dimColor>Fases</Text>
+            </Box>
+            {twoPhase ? (
+              <Box flexDirection="row" gap={1} alignItems="center">
+                <Button
+                  key="ph-plan"
+                  label={execHeld ? '✓ Plano' : '1 Plano'}
+                  variant={editPlan ? 'primary' : undefined}
+                  dimColor={!editPlan}
+                  onPress={() => (execHeld ? undefined : update($, duetoA, (d): DuetoState => ({ ...d, edit: 'plan' })))}
+                />
+                {pill(dueto.plan.model, planEffort, 'pill-fp')}
+                <Text color={DUO} bold>→</Text>
+                <Button
+                  key="ph-exec"
+                  label="2 Execução"
+                  variant={!editPlan ? 'primary' : undefined}
+                  dimColor={editPlan}
+                  onPress={() => update($, duetoA, (d): DuetoState => ({ ...d, edit: 'exec' }))}
+                />
+                {pill(choice.model, execEffort, 'pill-fx', ultra, choice.helper && cols >= 96)}
+              </Box>
+            ) : (
+              <Box flexDirection="row" gap={1} alignItems="center">
+                {pill(choice.model, execEffort, 'pill-fx', ultra, choice.helper)}
+                <Text dimColor>{fit('sem plano: roda direto, numa fase só', cols - 50)}</Text>
+              </Box>
+            )}
+            {twoPhase && cols >= 124 && <Text dimColor>{execHeld ? 'o plano está na conversa' : 'cartões e esforço ajustam a fase marcada'}</Text>}
+            <Box flexGrow={1} />
+            {!execHeld && (
+              <Button
+                key="ph-single"
+                label={dueto.single ? 'Com plano' : 'Sem plano'}
+                dimColor
+                onPress={() => {
+                  void pauseHeld($)
+                  const toSingle = !dueto.single
+                  // Sem plano, a tarefa inteira fica com o modelo sugerido para ela; com plano, com o da execução.
+                  if (suggestion) {
+                    const pick: PhaseChoice = toSingle
+                      ? { model: suggestion.model, effort: suggestion.effort }
+                      : (suggestion.duet?.exec ?? duetFor(suggestion.model, suggestion.effort).exec)
+                    void update($, choiceA, c => ({ ...c, model: pick.model, effort: pick.effort, helper: c.helper && canHelp(pick.model), isOverride: true }))
+                  }
+                  return update($, duetoA, (d): DuetoState => ({ ...d, single: toSingle, edit: toSingle ? 'exec' : 'plan', planOverride: true }))
+                }}
+              />
+            )}
+          </Box>
+        )}
+
         {/* modelos */}
         {tiles ? (
-          <Box marginTop={gapCards}>
+          <Box marginTop={duo ? gapEffort : gapCards}>
             {h('Client', {
               key: 'cards',
               module: './cards.tsx',
@@ -2045,18 +2422,18 @@ export const register: Register = on => {
                   cost: m.cost,
                   tagline: m.tagline,
                   fit: suggestion ? (suggestion.fits[m.id] ?? 0) : null,
-                  isSel: choice.model === m.id,
-                  isSug: suggestion?.model === m.id,
+                  isSel: active.model === m.id,
+                  isSug: sugModel === m.id,
                 })),
               },
             })}
           </Box>
         ) : full ? (
-          <Box flexDirection="row" gap={cardGap} marginTop={gapCards}>
+          <Box flexDirection="row" gap={cardGap} marginTop={duo ? gapEffort : gapCards}>
             {MODELS.map(card)}
           </Box>
         ) : (
-          <Box flexDirection="row" gap={2} alignItems="center" marginTop={gapCards}>
+          <Box flexDirection="row" gap={2} alignItems="center" marginTop={duo ? 0 : gapCards}>
             <Text dimColor>Modelo</Text>
             <Box flexDirection="row" gap={1} alignItems="center">
               {MODELS.map(m => (
@@ -2064,9 +2441,9 @@ export const register: Register = on => {
                   <Text color={m.color}>● </Text>
                   <Button
                     key={`m-${m.id}`}
-                    label={`${m.name}${suggestion?.model === m.id ? ' ★' : ''}`}
-                    variant={choice.model === m.id ? 'primary' : undefined}
-                    dimColor={choice.model !== m.id}
+                    label={`${m.name}${sugModel === m.id ? ' ★' : ''}`}
+                    variant={active.model === m.id ? 'primary' : undefined}
+                    dimColor={active.model !== m.id}
                     onPress={() => pickModel($, m.id)}
                   />
                 </Box>
@@ -2155,18 +2532,18 @@ export const register: Register = on => {
             marginTop={gapBelow}
             paddingX={1}
             borderStyle="round"
-            borderColor={sel.color}
-            backgroundColor={isDesktop ? `${sel.color}1a` : undefined}
+            borderColor={heldColor}
+            backgroundColor={isDesktop ? `${heldColor}1a` : undefined}
           >
             {heldOneRow ? (
               // Desktop: uma linha só (o modelo e o esforço já estão marcados acima).
               <Box flexDirection="row" gap={2} alignItems="center">
                 <Box flexDirection="row" gap={1}>
-                  <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
-                  <Text bold>{clip(held.text, heldTitleChars)}</Text>
+                  <Text color={heldColor} bold>{held.thinking ? '◌' : '▶'}</Text>
+                  <Text bold>{clip(heldText, heldTitleChars)}</Text>
                 </Box>
                 <Box flexDirection="row">
-                  <Text color={sel.color}>{'━'.repeat(barFilled)}</Text>
+                  <Text color={heldColor}>{'━'.repeat(barFilled)}</Text>
                   <Text dimColor>{'━'.repeat(HELD_BAR - barFilled)}</Text>
                 </Box>
                 <Text dimColor>{heldInfo}</Text>
@@ -2175,7 +2552,7 @@ export const register: Register = on => {
                 <Box flexDirection="row" gap={1}>
                   <Button
                     key="send-now"
-                    label={held.thinking || held.secondsLeft !== null ? 'Enviar agora' : 'Enviar'}
+                    label={sendLabel(held.thinking || held.secondsLeft !== null)}
                     variant="primary"
                     onPress={() => fireHeld($, held.id)}
                   />
@@ -2185,22 +2562,24 @@ export const register: Register = on => {
             ) : (
               <Box flexDirection="column">
                 <Box flexDirection="row" gap={1}>
-                  <Text color={sel.color} bold>{held.thinking ? '◌' : '▶'}</Text>
-                  <Text bold>{fit(held.text, cols - 10)}</Text>
+                  <Text color={heldColor} bold>{held.thinking ? '◌' : '▶'}</Text>
+                  <Text bold>{fit(heldText, cols - 10)}</Text>
                 </Box>
                 <Box flexDirection="row" gap={2} alignItems="center">
-                  {pill(choice.model, effort, 'pill-h', ultra && route !== 'agent', choice.helper)}
+                  {twoPhase && !execHeld && pill(dueto.plan.model, planEffort, 'pill-hp')}
+                  {twoPhase && !execHeld && <Text color={DUO} bold>→</Text>}
+                  {pill(choice.model, execEffort, 'pill-h', ultra && route !== 'agent', choice.helper)}
                   <Text dimColor>{heldDest}</Text>
                   <Box flexDirection="row">
-                    <Text color={sel.color}>{'━'.repeat(left)}</Text>
-                    <Text dimColor>{'━'.repeat(COUNTDOWN - left)}</Text>
+                    <Text color={heldColor}>{'━'.repeat(twoPhase && !execHeld ? Math.ceil(left / 2) : left)}</Text>
+                    <Text dimColor>{'━'.repeat(twoPhase && !execHeld ? Math.ceil(COUNTDOWN / 2) - Math.ceil(left / 2) : COUNTDOWN - left)}</Text>
                   </Box>
                   <Text dimColor>{heldState}</Text>
                   <Box flexGrow={1} />
                   <Box flexDirection="row" gap={1}>
                     <Button
                       key="send-now"
-                      label={held.thinking || held.secondsLeft !== null ? 'Enviar agora' : 'Enviar'}
+                      label={sendLabel(held.thinking || held.secondsLeft !== null)}
                       variant="primary"
                       onPress={() => fireHeld($, held.id)}
                     />

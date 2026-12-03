@@ -54,6 +54,23 @@ O botão **Apoio Haiku**, à direita da linha do esforço, aparece quando o mode
 - Na lista, a tarefa ganha o selo "+ Haiku" e cada chamada ao ajudante aparece como "Haiku: ..." no passo atual. Os detalhes mostram o custo estimado, quanto seria sem o apoio e quantos tokens foram para a Haiku.
 - Em agente paralelo a nota vai junto; se o agente não puder chamar outros agentes, ele segue sozinho.
 
+### Modo Dueto: um modelo planeja, outro executa
+
+O botão **Dueto**, no cabeçalho da barra, liga o modo em duas fases. A barra muda de tom (a marca vira "◆◆ Maestro Dueto", em rosa) e ganha a linha **Fases**:
+
+- **1 Plano**: um modelo mais forte investiga a tarefa sem alterar nada e termina com um plano completo (contexto e achados, passos, como validar, riscos).
+- **2 Execução**: um modelo mais barato executa o plano.
+
+A sugestão passa a trazer as duas fases, por exemplo Opus em high para o plano e Sonnet em medium para a execução; a Haiku pode ajustar o par. Clicar em "1 Plano" ou "2 Execução" escolhe qual fase os cartões e o esforço ajustam. Tarefas simples rodam direto, sem plano, e o botão **Sem plano** / **Com plano** troca isso à mão. Ultracode vale para a execução; o Apoio Haiku, para as duas fases.
+
+O plano e o contexto sempre chegam a quem executa:
+
+- **Na conversa**, as duas fases rodam na mesma conversa. Quando o plano termina, a execução fica segurada com a contagem ("Executar o plano"), já com o modelo da fase 2, para você revisar o plano. Ao executar, o modelo da fase 2 entra com o plano e toda a investigação logo acima. Uma mensagem curta sua nesse momento ("pode seguir, mas pule o passo 3") vai junto, como recado para a execução. **Cancelar** deixa o plano na conversa e não executa nada.
+- **Se o plano parar numa pergunta**, a sua resposta na conversa volta para o modelo de plano, que continua de onde parou.
+- **Como agente paralelo**, o agente de plano termina e o Maestro despacha na hora um agente de execução, que recebe a tarefa e o plano inteiro (ele não viu a investigação, então o plano é escrito para ser autocontido). Com Worktree, só a execução roda na cópia isolada.
+
+Na lista, cada fase aparece como uma tarefa ("Plano · ..." e "Execução · ..."), com o seu modelo, tempo e custo, e o `/maestro relatorio` mostra o custo médio de planos e execuções. O modo fica guardado entre sessões. Mensagens com anexo seguem direto, numa fase só.
+
 ### Custo e resumos
 
 Cada tarefa encerrada ganha um resumo de uma linha feito pela Haiku, que aparece na lista, nos detalhes e no aviso de agente concluído. Os detalhes mostram o custo estimado pelos preços da API (em `hooks/models.ts`); a lista completa mostra o custo de cada tarefa encerrada. `/maestro relatorio` junta as últimas 300 tarefas por modelo, com e sem apoio: quantas, quantas concluídas, tempo médio, custo médio e a economia do apoio. Assinaturas cobram de outro jeito; use os valores para comparar modelos entre si.
@@ -97,6 +114,7 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 Tudo o que o Maestro faz passa pela interface de mods do próprio Claude Code, na sua sessão, com as suas permissões. Em detalhe:
 
 - **Segura e reenvia a sua mensagem.** Quando você envia uma tarefa, o Maestro a segura (hook `prompt.submit`) e, depois da contagem ou quando você aperta Enviar, envia o mesmo texto de volta como mensagem sua. Com o Apoio Haiku ligado, acrescenta um parágrafo pedindo ao modelo que delegue a leitura em volume ao ajudante `azape-maestro:apoio`; a conversa mostra a sua mensagem sem esse parágrafo.
+- **No modo Dueto, envia a segunda fase.** Na fase de plano, a sua mensagem leva um parágrafo pedindo só investigação e um plano completo. Quando o plano termina e você confirma (ou a contagem acaba), o Maestro envia como mensagem sua "Execução do plano: <a sua tarefa>", com um parágrafo pedindo que o plano acima seja executado e, se houver, o seu recado. Num agente paralelo, o agente de execução recebe a tarefa e o texto do plano escrito pelo agente de plano. A conversa mostra essas mensagens sem os parágrafos do Maestro.
 - **Troca modelo e esforço de um turno.** O hook `turn.step` aplica o modelo e o esforço escolhidos só nas requisições daquele turno. O padrão da sessão não muda.
 - **Roda um único comando.** Antes de uma tarefa na conversa, e só quando o estado do Ultracode precisa mudar, o Maestro roda `/effort ultracode` ou `/effort ultracode off`. Nenhum outro comando.
 - **Despacha agentes paralelos.** Numa tarefa paralela, inicia um agente em segundo plano do tipo `azape-maestro:<modelo>-<esforço>[-wt]` com o texto da sua tarefa e instruções fixas (trabalhar no repositório, seguir o CLAUDE.md e o AGENTS.md, não fazer commit, push nem comandos destrutivos a menos que a tarefa peça, terminar com um relatório curto e com "Pergunta para você:" quando a decisão for sua). O ajudante Haiku recebe o pedido que o modelo principal escreve para ele, mais instruções fixas de só ler, nunca alterar arquivos.
@@ -110,7 +128,7 @@ O Maestro roda inteiro na sua máquina, dentro do Claude Code, e não fala com n
 
 - **Haiku pela sua própria sessão.** Para sugerir modelo e esforço, o texto da tarefa que você enviou (até cerca de 10 mil caracteres, o começo e o fim quando for maior) vai para a Haiku 5.5 pela sua sessão do Claude, a mesma conta e as mesmas regras de dados de qualquer outra mensagem que você manda ao Claude. Do mesmo jeito, a Haiku recebe o pedido e o resultado de cada tarefa encerrada para escrever o resumo de uma linha, e `/maestro calibrar` envia as tarefas de exemplo de `hooks/calibration.ts`. Nada disso passa por outro serviço.
 - **Diário com o começo das mensagens.** O Maestro guarda, no armazenamento do Claude Code para o plugin, na sua máquina, cada abertura de sessão, cada envio com os 40 primeiros caracteres da mensagem, o modelo pedido e o usado em cada turno e os erros de hook. Ele mantém só as últimas 800 linhas; `/maestro diario` mostra. O Maestro não grava arquivos próprios.
-- **Preferências e histórico de custo.** No mesmo armazenamento: o modo "Rodar em", se a barra já apareceu numa sessão anterior e as últimas 300 tarefas encerradas para o `/maestro relatorio`: modelo, esforço, tempo, tokens e custo estimado, sem o texto das tarefas.
+- **Preferências e histórico de custo.** No mesmo armazenamento: o modo "Rodar em", se o Dueto está ligado, se a barra já apareceu numa sessão anterior e as últimas 300 tarefas encerradas para o `/maestro relatorio`: modelo, esforço, tempo, tokens e custo estimado, sem o texto das tarefas.
 - **Nada vai para terceiros.** Não há telemetria, analytics nem chamadas de rede feitas pelo mod.
 
 ## Instalar

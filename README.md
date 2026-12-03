@@ -56,6 +56,23 @@ The **Apoio Haiku** button, on the right of the effort row, appears when the mod
 - In the task list, the task gets a "+ Haiku" badge and each call to the helper shows as "Haiku: ..." in the current step. The details show the estimated cost, what it would have cost without support and how many tokens went to Haiku.
 - For a parallel agent the note goes along; if the agent cannot call other agents, it carries on alone.
 
+### Dueto mode: one model plans, another executes
+
+The **Dueto** button, in the band header, turns on the two-phase mode. The band changes tone (the brand becomes "◆◆ Maestro Dueto", in pink) and gains the **Fases** (phases) row:
+
+- **1 Plano** (plan): a stronger model investigates the task without changing anything and ends with a complete plan (context and findings, steps, how to validate, risks).
+- **2 Execução** (execution): a cheaper model executes the plan.
+
+The suggestion now carries both phases, for example Opus at high for the plan and Sonnet at medium for the execution; Haiku can adjust the pair. Clicking "1 Plano" or "2 Execução" picks which phase the cards and the effort row adjust. Simple tasks run directly, with no plan, and the **Sem plano** / **Com plano** button switches that by hand. Ultracode applies to the execution; Haiku Support applies to both phases.
+
+The plan and the context always reach whoever executes:
+
+- **In the conversation**, both phases run in the same conversation. When the plan is done, the execution is held with the countdown ("Executar o plano"), already on the phase 2 model, so you can review the plan. On execution, the phase 2 model comes in with the plan and the whole investigation right above it. A short message from you at that moment ("go ahead, but skip step 3") goes along as a note to the execution. **Cancelar** leaves the plan in the conversation and executes nothing.
+- **If the plan stops on a question**, your reply in the conversation goes back to the planning model, which continues where it stopped.
+- **As a parallel agent**, the planning agent finishes and Maestro immediately dispatches an execution agent, which receives the task and the whole plan (it did not see the investigation, so the plan is written to be self-contained). With Worktree, only the execution runs in the isolated copy.
+
+In the list, each phase shows as its own task ("Plano · ..." and "Execução · ..."), with its model, time and cost, and `/maestro relatorio` shows the average cost of plans and executions. The mode is kept across sessions. Messages with attachments go straight through, in a single phase.
+
 ### Cost and summaries
 
 Each finished task gets a one-line summary written by Haiku, shown in the list, in the details and in the agent-finished notice. The details show the cost estimated from API prices (in `hooks/models.ts`); the full list shows the cost of each finished task. `/maestro relatorio` groups the last 300 tasks by model, with and without support: how many, how many finished, average time, average cost and the savings from support. Subscriptions bill differently; use the numbers to compare models with each other.
@@ -101,6 +118,7 @@ When a parallel agent needs a decision from you, it ends with "Pergunta para voc
 Everything Maestro does goes through Claude Code's own mod interface, in your session, with your permissions. In detail:
 
 - **Holds and re-sends your message.** When you send a task, Maestro holds it (`prompt.submit` hook) and, after the countdown or when you press Enviar, sends the same text back as your message. With Haiku Support on, it appends one paragraph asking the model to delegate bulk reading to the `azape-maestro:apoio` helper; the conversation shows your message without that paragraph.
+- **In Dueto mode, sends the second phase.** In the plan phase, your message carries one paragraph asking for investigation only and a complete plan. When the plan is done and you confirm (or the countdown ends), Maestro sends, as your message, "Execução do plano: <your task>", with a paragraph asking for the plan above to be executed and, if any, your note. In a parallel agent, the execution agent receives the task and the plan text written by the planning agent. The conversation shows these messages without Maestro's paragraphs.
 - **Changes model and effort for one turn.** The `turn.step` hook sets the model and effort you picked on the requests of that turn only. The session's default does not change.
 - **Runs one slash command.** Before a task in the conversation, and only when the Ultracode state must change, Maestro runs `/effort ultracode` or `/effort ultracode off`. It runs no other command.
 - **Dispatches parallel agents.** For a parallel task it starts a background agent of type `azape-maestro:<model>-<effort>[-wt]` with your task text and a fixed set of instructions (work in the repository, follow CLAUDE.md and AGENTS.md, do not commit, push or run destructive commands unless the task asks, finish with a short report, and end with "Pergunta para você:" when a decision is yours). The Haiku helper gets the request the main model writes for it, plus fixed instructions to only read and never change files.
@@ -114,7 +132,7 @@ Maestro runs entirely on your machine, inside Claude Code, and talks to no serve
 
 - **Haiku through your own session.** To suggest a model and effort, the text of the task you sent (up to about 10,000 characters; the beginning and the end when longer) goes to Haiku 5.5 through your Claude session, under the same account and the same data terms as any other message you send to Claude. In the same way, Haiku receives the request and the result of each finished task to write its one-line summary, and `/maestro calibrar` sends the sample tasks in `hooks/calibration.ts`. None of this goes through any other service.
 - **Diagnostic log with the beginning of your messages.** Maestro keeps, in Claude Code's storage for the plugin on your machine, each session start, each message sent with its first 40 characters, the model requested and the model used on each turn, and hook errors. It keeps only the last 800 lines; `/maestro diario` shows them. Maestro writes no files of its own.
-- **Preferences and cost history.** In the same storage: the "run in" mode, whether the band has appeared in an earlier session, and the last 300 finished tasks for `/maestro relatorio`: model, effort, time, tokens and estimated cost, without the task text.
+- **Preferences and cost history.** In the same storage: the "run in" mode, whether Dueto is on, whether the band has appeared in an earlier session, and the last 300 finished tasks for `/maestro relatorio`: model, effort, time, tokens and estimated cost, without the task text.
 - **Nothing goes to third parties.** There is no telemetry, no analytics and no network call made by the mod.
 
 ## Install

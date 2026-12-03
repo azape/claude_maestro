@@ -1,9 +1,10 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { CALIBRATION } from '../hooks/calibration'
-import { parseAi, recommend } from '../hooks/recommend'
+import { duetFor, parseAi, recommend } from '../hooks/recommend'
 import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from '../hooks/activity'
 import { humanPart } from '../hooks/util'
+import { execAgentPrompt } from '../hooks/duet'
 
 const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
@@ -1088,4 +1089,170 @@ test('pergunta longa do agente: quebras de linha mantidas e janela que rola até
     top: 0,
     max: 0,
   })
+})
+
+// ── Modo Dueto: um modelo planeja, outro executa o plano ───────────────────
+
+test('Dueto: regra local das duas fases e as fases vindas da Haiku', async () => {
+  expect(duetFor('haiku', 'low').single).toBe(true)
+  expect(duetFor('sonnet', 'low').single).toBe(true)
+  expect(duetFor('sonnet', 'medium')).toEqual({ plan: { model: 'opus', effort: 'medium' }, exec: { model: 'sonnet', effort: 'medium' }, single: false })
+  expect(duetFor('opus', 'medium')).toEqual({ plan: { model: 'opus', effort: 'high' }, exec: { model: 'sonnet', effort: 'medium' }, single: false })
+  expect(duetFor('fable', 'medium')).toEqual({ plan: { model: 'fable', effort: 'medium' }, exec: { model: 'opus', effort: 'medium' }, single: false })
+  const base = recommend(REFACTOR)!
+  expect(base.duet?.single).toBe(false)
+  // a Haiku manda as duas fases
+  const both = parseAi('{"model":"opus","effort":"medium","apoio":false,"plano":{"model":"fable","effort":"high"},"execucao":{"model":"sonnet","effort":"low"},"reason":"x"}', base)!
+  expect(both.duet).toEqual({ plan: { model: 'fable', effort: 'high' }, exec: { model: 'sonnet', effort: 'low' }, single: false })
+  // "plano": null é tarefa simples, numa fase só, com o modelo escolhido
+  const simple = parseAi('{"model":"haiku","effort":"low","apoio":false,"plano":null,"execucao":null,"reason":"x"}', base)!
+  expect(simple.duet?.single).toBe(true)
+  expect(simple.duet?.exec.model).toBe('haiku')
+  // sem os campos, vale a regra local
+  expect(parseAi('{"model":"opus","effort":"medium","reason":"x"}', base)!.duet).toEqual(duetFor('opus', 'medium'))
+})
+
+// O que o motor responde num fluxo de duas fases na conversa.
+function duetEngine(on: Parameters<Parameters<typeof test>[1]>[1]) {
+  engine(on)
+  const clock = mock.clock(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.run', () => ({ text: 'ok' }) as never)
+  on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  const steps: string[] = []
+  on('turn.step', async function* ($, e) {
+    steps.push(`${e.model}/${String(e.effort)}`)
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  return { clock, submitted, steps }
+}
+
+test('Dueto na conversa: plano com um modelo, execução segurada e depois com outro, na mesma conversa', async ($, on) => {
+  const { clock, submitted, steps } = duetEngine(on)
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
+  const labels = async () => (await ui.findAll({ type: 'Button' })).map(b => String(b.props.label))
+  // clássico: sem a linha de fases
+  expect(await ui.find({ key: 'ph-plan' })).toBeUndefined()
+  await ui.press({ key: 'dueto' })
+  expect((await ui.find({ key: 'dueto' }))?.props.label).toBe('Dueto ✓')
+  expect(await ui.find({ type: 'Text', text: '◆◆ Maestro Dueto' })).toBeDefined()
+
+  const duet = recommend(REFACTOR)!.duet!
+  const r = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r.drop).toMatch(/Maestro/)
+  await clock.settle()
+  // a barra mostra as duas fases e ajusta o plano primeiro
+  expect((await ui.find({ key: 'ph-plan' }))?.props.variant).toBe('primary')
+  expect(await selected(ui as never)).toBe(duet.plan.model)
+  await ui.press({ key: 'ph-exec' })
+  expect(await selected(ui as never)).toBe(duet.exec.model)
+
+  // fase 1: o plano segue com a nota de planejamento
+  await ui.press({ key: 'send-now' })
+  expect(submitted.length).toBe(1)
+  expect(submitted[0]).toContain(REFACTOR)
+  expect(submitted[0]).toContain('[Maestro: fase de plano]')
+  const t1 = await $.turn.start({ text: submitted[0]!, turnId: 'plano' })
+  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-haiku-5-5', effort: 'low', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[0]).toBe(`${duet.plan.model}/${duet.plan.effort}`)
+  expect((await labels()).some(l => l.startsWith('Plano · '))).toBe(true)
+
+  // o plano termina: a execução fica segurada, já na fase 2
+  await $.turn.complete({ turnId: t1.turnId, answer: '1. Trocar a fila\n2. Testar\n\nPLANO PRONTO', durationMs: 1, isAborted: false, reason: 'answer' })
+  await clock.advance(200)
+  expect(submitted.length).toBe(1)
+  expect(String((await ui.find({ key: 'send-now' }))?.props.label)).toMatch(/^Executar/)
+  expect((await ui.find({ key: 'ph-plan' }))?.props.label).toBe('✓ Plano')
+  expect(await selected(ui as never)).toBe(duet.exec.model)
+
+  // fase 2: a execução entra na mesma conversa, com o outro modelo
+  await ui.press({ key: 'send-now' })
+  expect(submitted.length).toBe(2)
+  expect(submitted[1]!.startsWith('Execução do plano: ')).toBe(true)
+  expect(submitted[1]).toContain('[Maestro: fase de execução]')
+  const t2 = await $.turn.start({ text: submitted[1]!, turnId: 'exec' })
+  for await (const _ of $.turn.step({ turnId: t2.turnId, index: 0, model: 'claude-haiku-5-5', effort: 'low', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[1]).toBe(`${duet.exec.model}/${duet.exec.effort}`)
+  expect((await labels()).some(l => l.startsWith('Execução · refatorar'))).toBe(true)
+  await ui.unmount()
+})
+
+test('Dueto na conversa: plano que para numa pergunta volta para o modelo de plano; cancelar a execução não envia nada', async ($, on) => {
+  const { clock, submitted, steps } = duetEngine(on)
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
+  await ui.press({ key: 'dueto' })
+  const duet = recommend(REFACTOR)!.duet!
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  await ui.press({ key: 'send-now' })
+  const t1 = await $.turn.start({ text: submitted[0]!, turnId: 'p1' })
+  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-haiku-5-5', effort: 'low', messageCount: 1 })) {
+    // consome o stream
+  }
+  await $.turn.complete({ turnId: t1.turnId, answer: 'Achei dois caminhos.\n\nPergunta para você: fila nova ou trava no banco?', durationMs: 1, isAborted: false, reason: 'answer' })
+  await clock.advance(200)
+  // nada de execução ainda
+  expect(await ui.find({ key: 'send-now' })).toBeUndefined()
+  // a resposta curta segue direto, com a nota de plano, no modelo de plano
+  const reply = await $.prompt.submit({ text: 'fila nova', origin: SDK, wait: false })
+  expect(reply.drop).toBeUndefined()
+  expect(reply.text).toContain('[Maestro: fase de plano]')
+  const t2 = await $.turn.start({ text: reply.text!, turnId: 'p2' })
+  for await (const _ of $.turn.step({ turnId: t2.turnId, index: 0, model: 'claude-haiku-5-5', effort: 'low', messageCount: 1 })) {
+    // consome o stream
+  }
+  expect(steps[1]).toBe(`${duet.plan.model}/${duet.plan.effort}`)
+  await $.turn.complete({ turnId: t2.turnId, answer: 'Plano com fila nova.\n\nPLANO PRONTO', durationMs: 1, isAborted: false, reason: 'answer' })
+  await clock.advance(200)
+  expect(String((await ui.find({ key: 'send-now' }))?.props.label)).toMatch(/^Executar/)
+  // cancelar: o plano fica na conversa e nada é enviado
+  const before = submitted.length
+  await ui.press({ key: 'cancel' })
+  await clock.advance(20000)
+  expect(submitted.length).toBe(before)
+  expect(await ui.find({ key: 'send-now' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Dueto em paralelo: o agente de plano sai com a nota de plano; a execução leva a tarefa e o plano inteiro', async ($, on) => {
+  const spawned: { type: string; prompt: string }[] = []
+  on('agent.spawn', ($, e) => {
+    spawned.push({ type: String((e as unknown as Record<string, unknown>).subagent_type), prompt: e.prompt })
+    return { model: 'claude-opus-5-5', agentId: `ag${spawned.length}` }
+  })
+  const { clock } = duetEngine(on)
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
+  await ui.press({ key: 'dueto' })
+  await ui.press({ key: 'mode-agent' })
+  const duet = recommend(REFACTOR)!.duet!
+  await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  await clock.settle()
+  await ui.press({ key: 'send-now' })
+  await clock.settle()
+  expect(spawned.length).toBe(1)
+  expect(spawned[0]!.type).toBe(`azape-maestro:${duet.plan.model}-${duet.plan.effort}`)
+  expect(spawned[0]!.prompt).toContain('[Maestro: fase de plano]')
+  // quem executa é um agente novo, sem o contexto do plano: recebe a tarefa e o plano inteiro
+  const PLAN = `Contexto: a fila em payments/queue.ts perde mensagens.\n1. Trocar por fila com confirmação\n2. Rodar os testes\n\nPLANO PRONTO`
+  const prompt = execAgentPrompt(REFACTOR, PLAN)
+  expect(prompt.startsWith(REFACTOR)).toBe(true)
+  expect(prompt).toContain('[Maestro: fase de execução]')
+  expect(prompt).toContain('payments/queue.ts perde mensagens')
+  expect(prompt).toContain('2. Rodar os testes')
+  await ui.unmount()
 })
