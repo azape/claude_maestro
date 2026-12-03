@@ -6,17 +6,20 @@ import { effortMeter, modelPill, modelPillDuo } from './art'
 import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmtUsd, model } from './models'
 import { AI_PROMPT, capAuto, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
-import { mergeYours, pulseFor, questionIn, readActivity, wrapLines } from './activity'
+import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from './activity'
 import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
 
 type $ = EngineInterface
 
-const VERSION = '0.8.1'
+const VERSION = '0.9.0'
 const COUNTDOWN = 15
 
-const draftA = atom({ plugin: 'maestro', key: 'draft' } as const, '')
-const suggestionA = atom({ plugin: 'maestro', key: 'suggestion' } as const, null)
-const choiceA = atom({ plugin: 'maestro', key: 'choice' } as const, {
+// Nome do plugin: chave do estado, prefixo dos tipos de agente e origem das mensagens.
+const PLUGIN = 'azape-maestro'
+const AGENT = `${PLUGIN}:`
+const draftA = atom({ plugin: 'azape-maestro', key: 'draft' } as const, '')
+const suggestionA = atom({ plugin: 'azape-maestro', key: 'suggestion' } as const, null)
+const choiceA = atom({ plugin: 'azape-maestro', key: 'choice' } as const, {
   model: 'sonnet',
   effort: 'medium',
   ultra: false,
@@ -24,24 +27,24 @@ const choiceA = atom({ plugin: 'maestro', key: 'choice' } as const, {
   isolated: false,
   helper: false,
 })
-const tasksA = atom({ plugin: 'maestro', key: 'tasks' } as const, [])
-const viewA = atom({ plugin: 'maestro', key: 'view' } as const, '')
-const nowA = atom({ plugin: 'maestro', key: 'now' } as const, 0)
-const aiBusyA = atom({ plugin: 'maestro', key: 'aiBusy' } as const, false)
-const modeA = atom({ plugin: 'maestro', key: 'mode' } as const, 'auto')
-const collapsedA = atom({ plugin: 'maestro', key: 'collapsed' } as const, false)
-const lastRunA = atom({ plugin: 'maestro', key: 'lastRun' } as const, null)
-const heldA = atom({ plugin: 'maestro', key: 'held' } as const, null)
-const confirmA = atom({ plugin: 'maestro', key: 'confirm' } as const, true)
-const mainBusyA = atom({ plugin: 'maestro', key: 'mainBusy' } as const, false)
+const tasksA = atom({ plugin: 'azape-maestro', key: 'tasks' } as const, [])
+const viewA = atom({ plugin: 'azape-maestro', key: 'view' } as const, '')
+const nowA = atom({ plugin: 'azape-maestro', key: 'now' } as const, 0)
+const aiBusyA = atom({ plugin: 'azape-maestro', key: 'aiBusy' } as const, false)
+const modeA = atom({ plugin: 'azape-maestro', key: 'mode' } as const, 'auto')
+const collapsedA = atom({ plugin: 'azape-maestro', key: 'collapsed' } as const, false)
+const lastRunA = atom({ plugin: 'azape-maestro', key: 'lastRun' } as const, null)
+const heldA = atom({ plugin: 'azape-maestro', key: 'held' } as const, null)
+const confirmA = atom({ plugin: 'azape-maestro', key: 'confirm' } as const, true)
+const mainBusyA = atom({ plugin: 'azape-maestro', key: 'mainBusy' } as const, false)
 // O que precisa sobreviver a uma recarga do mod (o motor recarrega o módulo quando o
 // processo de hooks reinicia, e as variáveis do módulo voltam ao zero): as escolhas à
 // espera do turno, as escolhas dos turnos em andamento, o último sinal de vida da
 // conversa e se esta sessão já mostrou alguma tela.
-const pendingA = atom({ plugin: 'maestro', key: 'pending' } as const, [])
-const turnsA = atom({ plugin: 'maestro', key: 'turns' } as const, {})
-const beatA = atom({ plugin: 'maestro', key: 'beat' } as const, 0)
-const hasUiA = atom({ plugin: 'maestro', key: 'hasUi' } as const, false)
+const pendingA = atom({ plugin: 'azape-maestro', key: 'pending' } as const, [])
+const turnsA = atom({ plugin: 'azape-maestro', key: 'turns' } as const, {})
+const beatA = atom({ plugin: 'azape-maestro', key: 'beat' } as const, 0)
+const hasUiA = atom({ plugin: 'azape-maestro', key: 'hasUi' } as const, false)
 
 // ── Diário de diagnóstico ───────────────────────────────────────────────
 // Cada carga do módulo ganha uma marca; no diário, uma marca nova no meio de uma sessão
@@ -96,7 +99,7 @@ Return a compact, factual report: what you found, with file paths and line numbe
 // Nota que acompanha a tarefa quando o Apoio Haiku está ligado. Na conversa, a linha
 // da mensagem aparece sem ela (o modelo a lê; você não precisa vê-la).
 const NOTE_MARK = '[Maestro: apoio Haiku ligado]'
-const HELPER_NOTE = `${NOTE_MARK} Delegue ao agente maestro:${HELPER_TYPE} (Haiku 5.5, rápido e barato) o trabalho de leitura em volume: varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, e resumir o que encontrar. Pode chamar vários em paralelo, cada um com um recorte claro. Fique com o raciocínio, as decisões e as edições, e confira você mesmo os achados críticos antes de agir. Se a ferramenta de agentes não estiver disponível, siga sozinho.`
+const HELPER_NOTE = `${NOTE_MARK} Delegue ao agente ${AGENT}${HELPER_TYPE} (Haiku 5.5, rápido e barato) o trabalho de leitura em volume: varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, e resumir o que encontrar. Pode chamar vários em paralelo, cada um com um recorte claro. Fique com o raciocínio, as decisões e as edições, e confira você mesmo os achados críticos antes de agir. Se a ferramenta de agentes não estiver disponível, siga sozinho.`
 const withNote = (text: string, helper: boolean) => (helper ? `${text}\n\n${HELPER_NOTE}` : text)
 const stripNote = (text: string) => {
   const i = text.indexOf(NOTE_MARK)
@@ -210,6 +213,9 @@ let listPage = 0
 let detailTab: 'activity' | 'output' = 'activity'
 let outBack = 0
 let detailOf = ''
+// Linha da pergunta do agente no topo da janela, e de qual pergunta.
+let qTop = 0
+let qOf = ''
 let lastBand: { surface: string; maxRows: number; cols: number; at: number } | null = null
 
 // Últimos envios e o que o Maestro fez com cada um, para o /maestro status.
@@ -287,7 +293,7 @@ async function dispatchAgent($: $, prompt: string, choice: Choice): Promise<void
     const r = await $.agent.spawn({
       prompt: withNote(prompt, helper),
       description: clip(task.title, 40),
-      subagentType: `maestro:${agentType(choice.model, effort, choice.isolated)}`,
+      subagentType: `${AGENT}${agentType(choice.model, effort, choice.isolated)}`,
     })
     if (r.deny !== undefined) {
       await patchTask($, task.id, t => ({ ...t, status: 'error', error: r.deny, endedAt: Date.now() }))
@@ -1002,7 +1008,7 @@ export const register: Register = on => {
                   endedAt: x.endedAt ?? Date.now(),
                 }))
                 if (question) {
-                  $.ui.toast(`Agente precisa de você (${model(t.model).name}): ${clip(question, 110)}`, { timeoutMs: 15000 })
+                  $.ui.toast(`Agente precisa de você (${model(t.model).name}): ${clip(question.replace(/\s+/g, ' '), 110)}`, { timeoutMs: 15000 })
                 } else {
                   const summary = await finishTask($, t.id).catch(() => undefined)
                   $.ui.toast(`Agente concluiu (${model(t.model).name}): ${clip(summary ?? t.title, 90)}`)
@@ -1029,10 +1035,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Os tipos maestro:* são da barra e o modelo principal não os vê, exceto o ajudante
+  // Os tipos azape-maestro:* são da barra e o modelo principal não os vê, exceto o ajudante
   // do Apoio Haiku, que ele chama quando a tarefa traz a nota do Maestro.
   on('agent.offer', ($, e, next) =>
-    e.agent.startsWith('maestro:') && e.agent !== `maestro:${HELPER_TYPE}` ? { isOffered: false } : next(e),
+    e.agent.startsWith(AGENT) && e.agent !== `${AGENT}${HELPER_TYPE}` ? { isOffered: false } : next(e),
   ).catch(
     ($, e, next) => next(e),
   )
@@ -1259,7 +1265,7 @@ export const register: Register = on => {
 
   // O modelo principal chamou o ajudante do Apoio Haiku: liga o ajudante à tarefa.
   on('agent.spawn', async ($, e, next) => {
-    if (e.subagentType !== `maestro:${HELPER_TYPE}`) return next(e)
+    if (e.subagentType !== `${AGENT}${HELPER_TYPE}`) return next(e)
     const tasks = await read($, tasksA)
     const parent = e.parentAgentId ? tasks.find(t => t.agentId === e.parentAgentId) : tasks.find(t => t.id === currentMain)
     const res = await next(e)
@@ -1403,7 +1409,7 @@ export const register: Register = on => {
         }))
         await refreshStatus($)
         if (question) {
-          $.ui.toast(`Agente precisa de você (${model(task.model).name}): ${clip(question, 110)}`, { timeoutMs: 15000 })
+          $.ui.toast(`Agente precisa de você (${model(task.model).name}): ${clip(question.replace(/\s+/g, ' '), 110)}`, { timeoutMs: 15000 })
           return next(e)
         }
         const what = status === 'done' ? 'Agente concluiu' : status === 'stopped' ? 'Agente parado' : 'Agente com erro'
@@ -1433,7 +1439,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     const origin = e.props.origin as { kind?: string; name?: string }
-    if (origin.kind === 'plugin' && origin.name === 'maestro' && e.props.text.trim().startsWith('/effort')) {
+    if (origin.kind === 'plugin' && origin.name === PLUGIN && e.props.text.trim().startsWith('/effort')) {
       const { Box } = $.ui.resolve(e)
       return <Box />
     }
@@ -1636,6 +1642,7 @@ export const register: Register = on => {
         detailOf = t.id
         detailTab = 'activity'
         outBack = 0
+        qTop = 0
       }
       const tab = isAgent ? detailTab : 'activity'
       const withHelper = Boolean(t.helper) && canHelp(t.model)
@@ -1686,16 +1693,45 @@ export const register: Register = on => {
         $.ui.invalidate('ui.render')
       }
 
-      // A pergunta do agente pode ocupar até 3 linhas; o estado normal, uma.
-      const pulseLines = pulse ? (waiting ? wrapLines(pulse.text, W).slice(0, 3) : [fit(pulse.text, cols - 6)]) : []
-      const keep = Math.max(1, content - 1 - pulseLines.length)
+      // A pergunta do agente usa a caixa toda, com as quebras de linha que ele escreveu,
+      // e rola com ↑ ↓ quando não cabe. "Ver inteira" a escreve na conversa.
+      const asking = waiting && tab === 'activity'
+      if (qOf !== `${t.id}:${t.question ?? ''}`) {
+        qOf = `${t.id}:${t.question ?? ''}`
+        qTop = 0
+      }
+      const qRoom = Math.max(1, content - 1)
+      const qv = questionView(asking && pulse ? pulse.text : '', W, qRoom, qTop)
+      const qAll = asking ? qv.all : []
+      const qMax = qv.max
+      qTop = qv.top
+      const qWin = asking ? qv.win : []
+      const qScroll = (d: number) => {
+        qTop = Math.max(0, Math.min(qMax, qTop + d))
+        $.ui.invalidate('ui.render')
+      }
+      const showWhole = () => {
+        $.ui.log(`Pergunta do agente (${m.name}) sobre "${clip(t.prompt, 80)}":\n\n${t.question ?? ''}\n\nResponda no campo "Responder ao agente" do Maestro.`)
+        $.ui.toast('A pergunta inteira está na conversa, acima.', { timeoutMs: 5000 })
+      }
+      const pulseLines = pulse && !asking ? [fit(pulse.text, cols - 6)] : []
+      // Com a pergunta curta sobra espaço: as últimas ferramentas aparecem acima dela.
+      const keep = asking ? Math.max(0, content - 1 - qAll.length) : Math.max(1, content - 1 - pulseLines.length)
       return (
         <Box flexDirection="column" paddingX={1}>
           <Box flexDirection="row" gap={1} alignItems="center">
             <Button key="back" label="← Voltar" onPress={() => update($, viewA, () => (inList ? LIST_VIEW : ''))} />
             {pill(t.model, t.effort, 'pill-d', t.ultra, withHelper)}
-            <Text dimColor>{fit(meta, cols - (isAgent ? 62 : 40))}</Text>
+            <Text dimColor>{fit(meta, cols - (isAgent ? 62 : 40) - (asking ? (qMax > 0 ? 30 : 16) : 0))}</Text>
             <Box flexGrow={1} />
+            {asking && qMax > 0 && (
+              <Box flexDirection="row" gap={1} alignItems="center">
+                <Text dimColor>{`${qTop + 1}-${qTop + qWin.length} de ${qAll.length}`}</Text>
+                <Button key="q-up" label="↑" dimColor={qTop === 0} onPress={() => qScroll(-Math.max(1, qRoom - 1))} />
+                <Button key="q-down" label="↓" dimColor={qTop >= qMax} onPress={() => qScroll(Math.max(1, qRoom - 1))} />
+              </Box>
+            )}
+            {asking && <Button key="q-all" label="Ver inteira" onPress={showWhole} />}
             {tab === 'output' && maxBack > 0 && (
               <Box flexDirection="row" gap={1}>
                 <Button key="out-up" label="↑" dimColor={outBack >= maxBack} onPress={() => scroll(Math.max(1, content - 1))} />
@@ -1728,17 +1764,22 @@ export const register: Register = on => {
                 <Text bold>{fit(t.prompt, cols - 6)}</Text>
                 {t.actions.length === 0 && !pulse && <Text dimColor>{live ? 'Analisando a tarefa…' : 'Nenhuma ferramenta usada.'}</Text>}
                 {/* a ferramenta em andamento aparece só na linha de estado, com o tempo */}
-                {t.actions.filter(a => !(pulse && isAgent && a.state === 'run' && a === [...t.actions].reverse().find(x => x.state === 'run' && !x.id.startsWith('you-')))).slice(-keep).map(a => (
+                {t.actions.filter(a => !(pulse && isAgent && a.state === 'run' && a === [...t.actions].reverse().find(x => x.state === 'run' && !x.id.startsWith('you-')))).slice(keep > 0 ? -keep : t.actions.length).map(a => (
                   <Text color={a.state === 'err' ? 'error' : a.state === 'run' ? m.color : undefined} dimColor={a.state === 'ok'}>
                     {fit(`${a.state === 'run' ? '▸' : a.state === 'ok' ? '✓' : '✕'} ${a.text}`, cols - 6)}
                   </Text>
                 ))}
                 {pulse &&
                   pulseLines.map((line, i) => (
-                    <Text key={`p-${i}`} color={pulse.color} dimColor={!pulse.color} bold={waiting && i === 0}>
+                    <Text key={`p-${i}`} color={pulse.color} dimColor={!pulse.color}>
                       {line}
                     </Text>
                   ))}
+                {qWin.map((line, i) => (
+                  <Text key={`q-${qTop + i}`} color="warning" bold={qTop + i === 0}>
+                    {line || ' '}
+                  </Text>
+                ))}
               </Box>
             ) : outWin.length === 0 ? (
               <Text dimColor>{live ? 'O agente ainda não escreveu nada; a saída aparece aqui assim que ele escrever.' : 'Sem texto de saída.'}</Text>

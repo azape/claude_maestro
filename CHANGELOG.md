@@ -2,6 +2,19 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.9.0
+
+Preparação para o diretório de plugins da Anthropic.
+
+- **Nome novo do plugin: `azape-maestro`.** O nome antigo, `maestro`, era genérico demais para o diretório, e nomes que começam com `claude-` são reservados para a Anthropic. O nome exibido continua "Maestro" e os comandos continuam `/maestro`, `/maestro-run` e os subcomandos. Os tipos de agente passam a ser `azape-maestro:*` (o ajudante é `azape-maestro:apoio`). Como o estado e as preferências são guardados pelo nome do plugin, o modo "Rodar em" e o histórico do `/maestro relatorio` recomeçam do zero na primeira sessão com esta versão.
+- **Licença MIT** (`LICENSE`) e os campos `license`, `homepage` (https://azape.co) e `repository` no `plugin.json`.
+- **README em inglês, com a versão em português** em `README.pt-BR.md`, link no topo de cada um. Os dois ganharam a seção "Dados e privacidade": o texto das tarefas vai para a Haiku pela sua própria sessão do Claude, o diário local guarda os 40 primeiros caracteres de cada mensagem, e nada vai para terceiros.
+- O zip passa a se chamar `azape-maestro-X.Y.Z.zip` e leva também a licença, o README em português e os assets do logo.
+
+## 0.8.2
+
+- **Pergunta longa de um agente paralelo aparece inteira.** Quando o agente termina com uma pergunta para você, o detalhe da tarefa mostrava só as 3 primeiras linhas, cortadas em 400 letras e com as quebras de linha juntadas: as alternativas A, B e C viravam um parágrafo só e o fim nunca aparecia. Agora a pergunta ocupa a caixa toda, mantém as quebras de linha que o agente escreveu (cada alternativa na sua linha) e vai até 4000 letras. Quando não cabe, o cabeçalho mostra em que trecho você está ("1-8 de 20") e as setas ↑ ↓ rolam a pergunta. O botão "Ver inteira" escreve a pergunta completa na conversa, onde dá para ler com calma, e o campo "Responder ao agente" continua logo abaixo.
+
 ## 0.8.1
 
 - **Causa encontrada: a contenção estava desligada, e o "desligado" ficava gravado para sempre.** O diário da 0.8.0 mostrou, nas duas mensagens de uma sessão nova, "direto: confirmação desligada". O botão "Confirmar envio" (ou `/maestro confirmar`) gravava a escolha entre sessões; um clique sem querer fazia toda sessão nova passar sem a contagem, com o modelo da sua última escolha na barra. Agora a contenção sempre começa ligada em cada sessão, desligá-la vale só para a sessão atual e avisa com um aviso na tela.

@@ -1,138 +1,160 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="Maestro, um produto Azape" width="420">
+    <img src="assets/logo-light.svg" alt="Maestro, an Azape product" width="420">
   </picture>
 </p>
 
+<p align="center"><b>English</b> · <a href="README.pt-BR.md">Português (Brasil)</a></p>
+
 # Maestro
 
-Um mod visual e interativo para o [Claude Code](https://claude.com/claude-code) que escolhe o modelo e o esforço certos para cada tarefa, deixa você corrigir antes de rodar e mostra tudo o que está em andamento. Criado por Tiago Hintz, na Azape.
+A visual, interactive mod for [Claude Code](https://claude.com/claude-code) that picks the right model and effort for each task, lets you correct it before it runs, and shows everything that is in progress. Built by Tiago Hintz at [Azape](https://azape.co). Open source under the [MIT license](LICENSE).
 
-## O problema e o objetivo
+The interface is in Brazilian Portuguese.
 
-Quem usa o Claude Code costuma deixar tudo no mesmo modelo: ou o mais forte para tudo (caro e lento para um commit ou um renomear), ou o mais barato para tudo (e a tarefa difícil sai fraca). Trocar à mão a cada mensagem dá trabalho, e ninguém lembra.
+## The problem and the goal
 
-O Maestro resolve isso sem tirar o controle de você:
+Most people leave Claude Code on a single model: either the strongest one for everything (expensive and slow for a commit or a rename), or the cheapest one for everything (and the hard task comes out weak). Switching by hand on every message is tedious, and nobody remembers to do it.
 
-- **Sugere** modelo e esforço para cada mensagem, com o motivo, por uma heurística local e uma segunda opinião da Haiku.
-- **Segura o envio por 15 segundos** para você aceitar, trocar ou cancelar. Nada sai com um modelo que você não viu.
-- **Roda onde fizer sentido**: na conversa, ou como agente em paralelo (inclusive numa cópia separada do repositório, um git worktree), sem travar a conversa.
-- **Mostra o que importa**: todos os modelos como cartões, as tarefas em andamento, o passo atual, o custo estimado e o resumo de cada tarefa concluída.
-- **Economiza**: com o Apoio Haiku, o modelo forte raciocina e edita, e um ajudante Haiku faz a leitura em volume (logs, muitos arquivos, tickets), que é a maior parte dos tokens.
+Maestro solves this without taking control away from you:
 
-## Estado do projeto
+- **Suggests** a model and effort for each message, with the reason, from a local heuristic plus a second opinion from Haiku.
+- **Holds the message for 15 seconds** so you can accept, change or cancel. Nothing runs on a model you did not see.
+- **Runs where it makes sense**: in the conversation, or as a parallel agent (optionally in a separate copy of the repository, a git worktree), without blocking the conversation.
+- **Shows what matters**: every model as a card, the tasks in progress, the current step, the estimated cost and a one-line summary of each finished task.
+- **Saves money**: with Haiku Support, the strong model reasons and edits, and a Haiku helper does the bulk reading (logs, many files, tickets), which is most of the tokens.
 
-Versão atual: veja `.claude-plugin/plugin.json` e o [CHANGELOG](CHANGELOG.md), que lista as mudanças de comportamento de cada versão desde a 0.5.0. O histórico do git tem uma versão por commit, da 0.1 em diante, cada uma com uma tag `vX.Y.Z`.
+## Project status
 
-## Como usar
+Current version: see `.claude-plugin/plugin.json` and the [CHANGELOG](CHANGELOG.md) (in Portuguese), which lists the behavior changes of each version since 0.5.0. The git history has one commit per version, from 0.1 on, each tagged `vX.Y.Z`.
 
-A barra aparece sozinha ao abrir a sessão. Escreva a tarefa no campo de mensagem normal e envie:
+## How to use it
 
-1. **O Maestro segura o envio** e mostra a sugestão com o motivo. O Haiku refina a escolha em um ou dois segundos.
-2. **Contagem de 15 segundos**: se você não fizer nada, a tarefa segue com o modelo e o esforço sugeridos. Mexer em modelo ou esforço pausa a contagem e o botão vira "Enviar". "Cancelar" descarta.
-3. Se você já escolheu modelo e esforço na barra antes de enviar, o envio é direto, sem contagem.
+The band appears on its own when the session opens. Type the task in the normal message field and send it:
 
-Respostas curtas ("sim, pode aplicar") não passam pela contagem: seguem direto na conversa, no modelo da sessão. Mensagens com anexo também não são seguradas (o anexo se perderia no reenvio), mas seguem já com o modelo e o esforço sugeridos, e um aviso diz quais. Se você escolheu modelo ou esforço à mão na barra, a escolha vale para a próxima mensagem, mesmo curta. A escolha acompanha a mensagem mesmo que ela espere na fila atrás de outra tarefa. Em modo sem tela (`claude -p`, scripts, orquestradores) o Maestro nunca segura o envio.
+1. **Maestro holds the message** and shows the suggestion with its reason. Haiku refines the choice in a second or two.
+2. **15-second countdown**: if you do nothing, the task runs with the suggested model and effort. Changing the model or effort pauses the countdown and the button becomes "Enviar" (send). "Cancelar" discards it.
+3. If you already picked a model and effort on the band before sending, the message goes straight through, with no countdown.
 
-Onde o campo de mensagem é visível ao mod, a sugestão também aparece enquanto você digita; mesmo assim o envio passa pela contagem, a menos que você tenha escolhido algo à mão na barra. `/maestro status` lista os últimos envios, de onde vieram e o que o Maestro fez com cada um, para entender por que uma mensagem passou direto.
+Short replies ("yes, go ahead") skip the countdown and go straight to the conversation, on the session model. Messages with attachments are not held either (the attachment would be lost on resend), but they already run with the suggested model and effort, and a notice says which. If you picked a model or effort by hand on the band, that choice applies to the next message, even a short one. The choice follows the message even if it waits in the queue behind another task. In headless mode (`claude -p`, scripts, orchestrators) Maestro never holds a message.
 
-### Modelos e esforço
+Where the message field is visible to the mod, the suggestion also appears while you type; even so, sending goes through the countdown unless you picked something by hand on the band. `/maestro status` lists the latest messages, where they came from and what Maestro did with each one, to understand why a message went straight through.
 
-Cada modelo aparece como um cartão com cor, custo e a aderência à tarefa. No app desktop o cartão inteiro é clicável e acende ao passar o mouse (depois de um clique, as setas e o Enter também funcionam). No terminal, o nome no cartão é o botão. Os quatro modelos (Haiku 5.5, Sonnet 5.5, Opus 5.5 e Fable 5.2) aceitam os cinco níveis de esforço: low, medium, high, xhigh e max. Nas sugestões automáticas, e ao clicar no cartão, Opus e Fable entram em medium, onde esses modelos já rendem o melhor; high, xhigh, max e Ultracode só quando você escolhe o esforço.
+### Models and effort
 
-**Ultracode** liga os fluxos de trabalho orquestrados para a tarefa e vale junto com qualquer nível de esforço, como no próprio Claude Code ("Effort stays"): Fable em high com Ultracode roda em high, com os fluxos ligados. O botão fica ao lado dos níveis e marca ✓ quando ligado; trocar o nível não o desliga. Por baixo, o Ultracode é uma chave da sessão que só o `/effort` altera; o Maestro a liga ou desliga antes de cada tarefa na conversa, só quando o estado precisa mudar, e essas linhas não aparecem na conversa. Agentes em paralelo (incluindo Worktree) não usam fluxos de trabalho: lá a tarefa roda sem Ultracode, no esforço escolhido, e um aviso diz isso. Se o Ultracode não estiver disponível (exige "dynamic workflows" ligado em /config e um modelo de sessão que o aceite), a tarefa segue sem ele, no esforço escolhido, e um aviso explica.
+Each model is a card with its color, cost and fit for the task. In the desktop app the whole card is clickable and highlights on hover (after one click, the arrow keys and Enter also work). In the terminal, the name on the card is the button. All four models (Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2) accept the five effort levels: low, medium, high, xhigh and max. In automatic suggestions, and when you click a card, Opus and Fable start at medium, where these models already perform best; high, xhigh, max and Ultracode only when you choose the effort yourself.
 
-### Apoio Haiku
+**Ultracode** turns on orchestrated workflows for the task and combines with any effort level, as in Claude Code itself ("Effort stays"): Fable at high with Ultracode runs at high, with workflows on. The button sits next to the levels and shows ✓ when on; changing the level does not turn it off. Under the hood, Ultracode is a session switch that only `/effort` changes; Maestro turns it on or off before each task in the conversation, only when the state needs to change, and those lines do not show in the conversation. Parallel agents (including Worktree) do not use workflows: there the task runs without Ultracode, at the chosen effort, and a notice says so. If Ultracode is not available (it needs "dynamic workflows" on in /config and a session model that accepts it), the task runs without it, at the chosen effort, and a notice explains why.
 
-O botão **Apoio Haiku**, à direita da linha do esforço, aparece quando o modelo é Sonnet, Opus ou Fable. Ligado, a tarefa roda em dupla: o modelo escolhido raciocina, decide e edita, e delega a um ajudante Haiku 5.5 o trabalho de leitura em volume (varrer o código, ler muitos arquivos ou logs, consultar Jira, Slack, banco ou documentação, resumir). A Haiku 5.5 custa US$ 0,10 por milhão de tokens de entrada, contra US$ 4 do Opus 5.5, e a maior parte dos tokens de uma tarefa é leitura.
+### Haiku Support
 
-- A sugestão já decide se liga o apoio: a heurística procura pistas de volume de leitura (logs, tickets, "todos os", vários serviços, investigar, revisar) e a Haiku opina junto com o modelo. Tarefa focada fica sem apoio; consulta pura vai inteira para a Haiku.
-- O ajudante é o agente `maestro:apoio`: Haiku 5.5, esforço low, sem permissão para editar arquivos. A tarefa leva uma nota pedindo ao modelo que delegue; na conversa, a mensagem aparece sem a nota.
-- Na lista, a tarefa ganha o selo "+ Haiku" e cada chamada ao ajudante aparece como "Haiku: ..." no passo atual. Os detalhes mostram o custo estimado, quanto seria sem o apoio e quantos tokens foram para a Haiku.
-- Em agente paralelo a nota vai junto; se o agente não puder chamar outros agentes, ele segue sozinho.
+The **Apoio Haiku** button, on the right of the effort row, appears when the model is Sonnet, Opus or Fable. When on, the task runs as a pair: the chosen model reasons, decides and edits, and delegates the bulk reading to a Haiku 5.5 helper (scanning the code, reading many files or logs, querying Jira, Slack, a database or documentation, summarizing). Haiku 5.5 costs US$ 0.10 per million input tokens, against US$ 4 for Opus 5.5, and most of a task's tokens are reading.
 
-### Custo e resumos
+- The suggestion already decides whether to turn support on: the heuristic looks for signs of heavy reading (logs, tickets, "all the", several services, investigate, review) and Haiku weighs in along with the model. A focused task goes without support; a pure lookup goes entirely to Haiku.
+- The helper is the `azape-maestro:apoio` agent: Haiku 5.5, low effort, no permission to edit files. The task carries a note asking the model to delegate; in the conversation, the message shows without the note.
+- In the task list, the task gets a "+ Haiku" badge and each call to the helper shows as "Haiku: ..." in the current step. The details show the estimated cost, what it would have cost without support and how many tokens went to Haiku.
+- For a parallel agent the note goes along; if the agent cannot call other agents, it carries on alone.
 
-Cada tarefa encerrada ganha um resumo de uma linha feito pela Haiku, que aparece na lista, nos detalhes e no aviso de agente concluído. Os detalhes mostram o custo estimado pelos preços da API (em `hooks/models.ts`); a lista completa mostra o custo de cada tarefa encerrada. `/maestro relatorio` junta as últimas 300 tarefas por modelo, com e sem apoio: quantas, quantas concluídas, tempo médio, custo médio e a economia do apoio. Assinaturas cobram de outro jeito; use os valores para comparar modelos entre si.
+### Cost and summaries
 
-O rodapé mostra em frase o que está acontecendo, por exemplo "Respondendo com Opus 5.5, esforço high" e, depois, "Última resposta com Opus 5.5, esforço high".
+Each finished task gets a one-line summary written by Haiku, shown in the list, in the details and in the agent-finished notice. The details show the cost estimated from API prices (in `hooks/models.ts`); the full list shows the cost of each finished task. `/maestro relatorio` groups the last 300 tasks by model, with and without support: how many, how many finished, average time, average cost and the savings from support. Subscriptions bill differently; use the numbers to compare models with each other.
 
-### Rodar em
+The footer says in words what is happening, for example "Respondendo com Opus 5.5, esforço high" (answering with Opus 5.5, effort high) and, afterwards, "Última resposta com Opus 5.5, esforço high" (last answer with ...).
 
-A linha "Rodar em" define onde a tarefa roda, com uma frase explicando o modo escolhido:
+### Where it runs
 
-- **Automático** (padrão): se a conversa está livre, a tarefa roda nela; se está ocupada, vira um agente em paralelo, sem interromper a tarefa atual.
-- **Esta conversa**: sempre na conversa principal, com o modelo e o esforço escolhidos só para aquele turno.
-- **Agente paralelo**: sempre um agente em segundo plano, e a conversa fica livre.
+The "Rodar em" (run in) row sets where the task runs, with a sentence explaining the chosen mode:
 
-**Worktree** fica sempre à direita do "Rodar em". Ligado, a tarefa vai como agente paralelo numa cópia separada do repositório (um `git worktree`, numa pasta e branch próprios) em vez da sua pasta, em qualquer modo, porque a conversa principal não roda em worktree. Assim dois agentes, ou um agente e você, não sobrescrevem os mesmos arquivos ao mesmo tempo. Se o agente não mudar nada, a cópia é descartada; se mudar, as alterações ficam no branch dela para você revisar e juntar. Vale por tarefa: depois do envio, desliga.
+- **Automático** (automatic, default): if the conversation is free, the task runs in it; if it is busy, it becomes a parallel agent, without interrupting the current task.
+- **Esta conversa** (this conversation): always in the main conversation, with the chosen model and effort for that turn only.
+- **Agente paralelo** (parallel agent): always a background agent, and the conversation stays free.
 
-### Lista de tarefas
+**Worktree** always sits to the right of "Rodar em". When on, the task runs as a parallel agent in a separate copy of the repository (a `git worktree`, in its own folder and branch) instead of your folder, in any mode, because the main conversation does not run in a worktree. That way two agents, or an agent and you, do not overwrite the same files at the same time. If the agent changes nothing, the copy is discarded; if it does, the changes stay on its branch for you to review and merge. It applies per task: after sending, it turns off.
 
-A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; durante a contagem de envio ela some se faltar altura, para não apertar os espaçamentos), com modelo, esforço, tempo e o passo atual. Logo abaixo, **Ver todas as tarefas** abre a lista completa, com a conversa principal e os agentes paralelos, uma linha cada; se não couber, ela é paginada. Clicar num título abre os detalhes. Num agente paralelo, a aba **Atividade** mostra as ferramentas e uma linha de estado (o que roda agora e há quanto tempo; sem mudança por 2 minutos, um aviso de que pode estar travado), e a aba **Saída** mostra o último texto que ele escreveu, com ↑ e ↓ para rolar. A atividade é lida da conversa do agente a cada 3 segundos. Quando um agente paralelo precisa de uma decisão sua, ele termina com "Pergunta para você: ..." e a tarefa fica **aguardando você**: sobe para o topo com "?" em amarelo e o botão **Responder**, e a resposta enviada pelos detalhes faz o agente continuar de onde parou. Nos detalhes também dá para falar com o agente sem pará-lo; **Voltar** retorna à lista e, de novo, à barra. **Parar** encerra um agente, **✕** tira uma tarefa encerrada da lista e **Limpar concluídas** tira todas de uma vez. Quando um agente termina, o resultado também chega à conversa principal.
+### Task list
 
-### Outros controles
+The band shows only the latest task (running ones first; during the send countdown it hides if there is not enough height, to keep the spacing), with model, effort, time and the current step. Right below, **Ver todas as tarefas** (see all tasks) opens the full list, with the main conversation and the parallel agents, one line each; if it does not fit, it is paged. Clicking a title opens the details. For a parallel agent, the **Atividade** (activity) tab shows the tools and a status line (what is running now and for how long; with no change for 2 minutes, a warning that it may be stuck), and the **Saída** (output) tab shows the last text it wrote, with ↑ and ↓ to scroll. Activity is read from the agent's conversation every 3 seconds.
 
-- **Confirmar envio** (em janelas largas) ou `/maestro confirmar`: liga ou desliga a contenção antes do envio, só na sessão atual.
-- **Recolher** ou `/maestro`: esconde e mostra a barra.
-- `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável, últimos envios).
-- `/maestro diario`: as últimas 40 linhas do diário de diagnóstico. O Maestro registra num arquivo local (`~/.azape/maestro-diag.log`, ou `~/.claude/maestro-diag.log` se a pasta não existir; últimas 800 linhas) cada abertura de sessão, cada envio (origem, decisão e os 40 primeiros caracteres da mensagem), cada turno (modelo que a sessão pediu e modelo que foi usado) e cada erro de hook. Serve para entender por que uma mensagem passou sem contenção ou rodou em outro modelo. Nada sai da sua máquina.
-- `/maestro calibrar`: roda as tarefas de referência de `hooks/calibration.ts`, do trivial ao muito difícil, pela heurística e pela Haiku, e mostra o modelo e o apoio esperados contra os sugeridos.
-- `/maestro relatorio`: custo, tempo e conclusão das tarefas encerradas, por modelo, com e sem apoio.
-- `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.
+When a parallel agent needs a decision from you, it ends with "Pergunta para você: ..." (question for you) and the task becomes **waiting for you**: it moves to the top with a yellow "?" and the **Responder** (reply) button, and the reply you send from the details makes the agent continue where it stopped. In the details, the question uses the whole box, with each option on its own line; if it is long, **↑** and **↓** scroll the text and **Ver inteira** (see all) writes it in full into the conversation. From the details you can also talk to the agent without stopping it; **Voltar** (back) returns to the list and then to the band. **Parar** (stop) ends an agent, **✕** removes a finished task from the list and **Limpar concluídas** (clear finished) removes all of them at once. When an agent finishes, the result also reaches the main conversation.
 
-## Como funciona por baixo
+### Other controls
 
-- A sugestão local é uma heurística (pistas em português e inglês, tamanho da descrição, arquivos citados) e roda sem custo. Ajuste em `hooks/recommend.ts`; o catálogo de modelos fica em `hooks/models.ts`.
-- **Na conversa**, modelo e esforço são trocados só nas requisições daquele turno (hook `turn.step`). O modelo padrão da sessão não muda. O modelo é pedido pelo alias da família (`haiku`, `sonnet`, `opus`, `fable`), que o Claude Code resolve para a versão mais nova; por isso um lançamento como o Fable 5.2 vale sem mexer no mod (o catálogo em `hooks/models.ts` só dá nome e preço).
-- As escolhas à espera do turno ficam no estado da sessão, então sobrevivem a uma recarga do mod. No app desktop a sessão abre sem tela; depois que a barra aparece uma vez, o Maestro passa a segurar já a primeira mensagem das sessões novas abertas do mesmo jeito. Se a barra não aparecer em 45 segundos, a tarefa segue com a sugestão.
-- **Agente paralelo** usa tipos `maestro:<modelo>-<esforço>[-wt]`, registrados ao abrir a sessão e escondidos do modelo principal. Os agentes herdam o modo de permissão da sessão e leem o CLAUDE.md e o AGENTS.md do repositório.
-- O destino fica salvo entre sessões. A contenção antes do envio sempre começa ligada; desligá-la vale só para a sessão.
+- **Confirmar envio** (confirm send, in wide windows) or `/maestro confirmar`: turns the hold before sending on or off, for the current session only.
+- **Recolher** (collapse) or `/maestro`: hides and shows the band.
+- `/maestro status`: diagnostics (surface, band size, whether the message field is observable, latest messages).
+- `/maestro diario`: the last 40 lines of the local diagnostic log (see [Data and privacy](#data-and-privacy)). It helps explain why a message went through without a hold or ran on another model.
+- `/maestro calibrar`: runs the reference tasks in `hooks/calibration.ts`, from trivial to very hard, through the heuristic and through Haiku, and shows the expected model and support against the suggested ones.
+- `/maestro relatorio`: cost, time and completion of finished tasks, per model, with and without support.
+- `/maestro-run <task>`: dispatches an agent directly, without the hold.
 
-## Instalar
+## How it works under the hood
 
-Requer Claude Code 2.1.294 ou mais novo (validado até a 2.1.321).
+- The local suggestion is a heuristic (cues in Portuguese and English, length of the description, files mentioned) and costs nothing to run. Tune it in `hooks/recommend.ts`; the model catalog is in `hooks/models.ts`.
+- **In the conversation**, model and effort are switched only on the requests of that turn (the `turn.step` hook). The session's default model does not change. The model is requested by its family alias (`haiku`, `sonnet`, `opus`, `fable`), which Claude Code resolves to the newest version, so a release such as Fable 5.2 works without changing the mod (the catalog in `hooks/models.ts` only provides names and prices).
+- Choices waiting for their turn live in the session state, so they survive a reload of the mod. In the desktop app the session opens without a screen; once the band has appeared once, Maestro holds the first message of new sessions opened the same way. If the band does not appear within 45 seconds, the task runs with the suggestion.
+- **Parallel agents** use the types `azape-maestro:<model>-<effort>[-wt]`, registered when the session opens and hidden from the main model. Agents inherit the session's permission mode and read the repository's CLAUDE.md and AGENTS.md.
+- The "run in" choice is kept across sessions. The hold before sending always starts on; turning it off applies to the current session only.
 
-**Pelo zip (recomendado).** Baixe o `maestro-X.Y.Z.zip` mais recente em [Releases](../../releases/latest) e rode:
+## Data and privacy
+
+Maestro runs entirely on your machine, inside Claude Code, and talks to no server of its own or of any third party. What it does with your data:
+
+- **Haiku through your own session.** To suggest a model and effort, the text of the task you sent (up to about 10,000 characters; the beginning and the end when longer) goes to Haiku 5.5 through your Claude session, under the same account and the same data terms as any other message you send to Claude. In the same way, Haiku receives the request and the result of each finished task to write its one-line summary, and `/maestro calibrar` sends the sample tasks in `hooks/calibration.ts`. None of this goes through any other service.
+- **Local log with the beginning of your messages.** The file `~/.azape/maestro-diag.log` (or `~/.claude/maestro-diag.log` if `~/.azape` does not exist) keeps, for diagnostics, each session start, each message sent with its first 40 characters, the model requested and the model used on each turn, and hook errors. It keeps only the last 800 lines. You can delete it at any time.
+- **Preferences and cost history.** Claude Code stores for the mod, on your machine, the "run in" mode, whether the band has appeared in this kind of session, and the last 300 finished tasks for `/maestro relatorio`: model, effort, time, tokens and estimated cost, without the task text.
+- **Reads.** Maestro reads the `HOME` variable (to find the log folder), `CLAUDE_CODE_ENTRYPOINT` (to know whether the session has a screen), Claude Code's `ultracode` setting, and the messages of the agents it dispatched itself, to show their activity.
+- **Nothing goes to third parties.** There is no telemetry, no analytics and no network call made by the mod.
+
+## Install
+
+Requires Claude Code 2.1.294 or newer (validated up to 2.1.329). Maestro is a mod for the Claude Code band: it does not run in claude.ai chat or Cowork.
+
+**From this repository's marketplace.** In a Claude Code session:
+
+```
+/plugin install azape-maestro --marketplace azape/claude_maestro
+```
+
+To update later: `claude plugin update azape-maestro@azape-mods`.
+
+**From the zip.** Download the latest `azape-maestro-X.Y.Z.zip` from [Releases](https://github.com/azape/claude_maestro/releases/latest) and run:
 
 ```
 mkdir -p ~/.azape/mods/maestro
-unzip -o maestro-X.Y.Z.zip -d ~/.azape/mods/maestro
+unzip -o azape-maestro-X.Y.Z.zip -d ~/.azape/mods/maestro
 mkdir -p ~/.claude/skills
 ln -sfn ~/.azape/mods/maestro ~/.claude/skills/maestro
 ```
 
-Toda sessão nova carrega o mod sozinha, e as edições na pasta recarregam na hora. Para atualizar, descompacte o zip novo por cima, na mesma pasta.
+Every new session loads the mod on its own. To update, unzip the new zip over it, in the same folder.
 
-**Direto do repositório.** Clone e aponte o link para a pasta clonada:
+**Straight from the repository**, if you will work on the code:
 
 ```
-git clone git@github.com:azape/claude_maestro.git ~/Documents/DESENV/claude_maestro
+git clone https://github.com/azape/claude_maestro.git ~/Documents/DESENV/claude_maestro
 mkdir -p ~/.claude/skills
 ln -sfn ~/Documents/DESENV/claude_maestro ~/.claude/skills/maestro
 ```
 
-**Para o time, como plugin.** O `.claude-plugin/marketplace.json` já está no repositório: `/plugin install maestro --marketplace azape/claude_maestro`.
+To check that it loaded: open a session; the band appears above the message field and `/maestro status` shows the version.
 
-Para conferir que carregou: abra uma sessão, a barra aparece acima do campo de mensagem, e `/maestro status` mostra a versão.
+## Diagnostics
 
-## Diagnóstico
+`/maestro status` shows the version, the surface, the state of the hold and the latest messages. `/maestro diario` shows the last lines of the local log (see [Data and privacy](#data-and-privacy)), which records each session, message, turn (model requested and model used) and hook error.
 
-`/maestro status` mostra a versão, a superfície, o estado da contenção e os últimos envios. `/maestro diario` mostra as últimas linhas do diário local (`~/.azape/maestro-diag.log`, ou `~/.claude/maestro-diag.log`), que registra cada sessão, envio, turno (modelo pedido e modelo usado) e erro de hook. Nada sai da sua máquina.
+## Development
 
-## Desenvolvimento
-
-Estrutura:
+Layout:
 
 ```
-.claude-plugin/   plugin.json e marketplace.json
-hooks/            hooks.json e o módulo (register.tsx), catálogo de modelos, heurística, calibração
-types/            contrato de estado do mod (PluginState)
-tests/            testes (claude plugin test)
+.claude-plugin/   plugin.json and marketplace.json
+hooks/            hooks.json and the module (register.tsx), model catalog, heuristic, calibration
+types/            the mod's state contract (PluginState)
+tests/            tests (claude plugin test)
 scripts/          build-zip.sh
-assets/           logo
-.github/          workflow que gera o zip
+assets/           logo and icon
+.github/          workflow that builds the zip
 ```
 
 ```
@@ -140,19 +162,25 @@ claude plugin validate .
 claude plugin test .
 ```
 
-O catálogo de modelos, com nome, id e preço, fica em `hooks/models.ts`; as regras da sugestão local, em `hooks/recommend.ts`; as tarefas de referência da calibração, em `hooks/calibration.ts` (`/maestro calibrar`).
+The model catalog, with names, ids and prices, is in `hooks/models.ts`; the local suggestion rules in `hooks/recommend.ts`; the calibration reference tasks in `hooks/calibration.ts` (`/maestro calibrar`).
 
-## Gerar o zip e publicar uma versão
+## Building the zip and releasing a version
 
-O zip é gerado sozinho pelo GitHub Actions (`.github/workflows/build.yml`):
+GitHub Actions builds the zip on its own (`.github/workflows/build.yml`):
 
-- A cada push na `main` e em pull requests, o workflow valida que o `CHANGELOG.md` tem a versão do `plugin.json` e gera o `maestro-X.Y.Z.zip` como artefato da execução.
-- Ao empurrar uma tag `vX.Y.Z`, o workflow confere que a tag bate com o `plugin.json`, gera o zip e o anexa a uma Release do GitHub, com as notas tiradas do CHANGELOG.
+- On every push to `main` and on pull requests, the workflow checks that `CHANGELOG.md` has the version in `plugin.json` and builds `azape-maestro-X.Y.Z.zip` as a run artifact.
+- When a `vX.Y.Z` tag is pushed, the workflow checks that the tag matches `plugin.json`, builds the zip and attaches it to a GitHub Release, with notes taken from the CHANGELOG.
 
-Para publicar: aumente a versão em `.claude-plugin/plugin.json` e na constante `VERSION` de `hooks/register.tsx`, escreva a entrada no `CHANGELOG.md`, faça o commit e rode:
+To release: bump the version in `.claude-plugin/plugin.json` and in the `VERSION` constant in `hooks/register.tsx`, and write the entry in `CHANGELOG.md`. Changes move up by pull request in the order task branch, `desenv`, `staging` and `main`. On `main`, create the tag:
 
 ```
-git tag vX.Y.Z && git push origin main vX.Y.Z
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
-Para gerar o zip na sua máquina: `scripts/build-zip.sh` (saída em `dist/`).
+In Anthropic's plugin directory, the listing follows `main`: after the first release, each new version is checked by the directory and goes live according to the publish setting in the portal.
+
+To build the zip locally: `scripts/build-zip.sh` (output in `dist/`).
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 Tiago Hintz, [Azape](https://azape.co).
