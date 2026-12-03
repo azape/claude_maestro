@@ -1301,7 +1301,9 @@ test('larguras: rótulos encurtam abaixo de 84 colunas e viram ícones abaixo de
     // Dueto: contorno na cor do modo em todo o cartão; fundo só no desktop
     const frame = (await ui.findAll({ type: 'Box' })).find(b => b.props.borderColor === '#f0679e')
     expect(frame).toBeDefined()
-    expect(frame?.props.backgroundColor).toBe(surface === 'desktop' ? '#f0679e29' : undefined)
+    expect(frame?.props.backgroundColor).toBe(surface === 'desktop' ? '#f0679e24' : undefined)
+    // sobre o fundo do Dueto, no desktop, nenhum botão fica apagado
+    expect((await ui.findAll({ type: 'Button' })).some(b => b.props.dimColor === true)).toBe(surface !== 'desktop')
     await ui.press({ key: 'collapse' })
     expect(await label(ui, 'expand')).toBe('▴')
     await ui.press({ key: 'expand' })

@@ -1778,11 +1778,15 @@ export const register: Register = on => {
     // rosado. No terminal o contorno ocupa o lugar da margem lateral (não custa coluna);
     // no desktop ele soma à margem. Em altura custa duas linhas, descontadas aqui.
     const framed = duo && (!collapsed || isDesktop)
-    const cols = colsRaw - (framed && isDesktop ? 2 : 0)
-    const rowsMax = rowsRaw - (framed && !collapsed ? 2 : 0)
+    // No desktop o contorno é um traço fino: não custa coluna e custa, no máximo, uma linha.
+    const cols = colsRaw
+    const rowsMax = rowsRaw - (framed && !collapsed ? (isDesktop ? 1 : 2) : 0)
+    // Sobre o fundo rosado, botão apagado some: no Dueto do desktop nada fica esmaecido.
+    const lit = framed && isDesktop
+    const dim = (faded: boolean) => faded && !lit
     const fit = (text: string, cells: number) => clip(text, Math.max(4, Math.floor(cells * k)))
     const shell = framed
-      ? { borderStyle: 'round' as const, borderColor: DUO, backgroundColor: isDesktop ? `${DUO}29` : undefined, paddingX: isDesktop ? 1 : 0 }
+      ? { borderStyle: 'round' as const, borderColor: DUO, backgroundColor: isDesktop ? `${DUO}24` : undefined, paddingX: isDesktop ? 1 : 0 }
       : { paddingX: 1 }
     // Larguras: abaixo de 84 colunas os rótulos encurtam; abaixo de 64 sobram os ícones.
     const narrow = cols < 84
@@ -1790,8 +1794,8 @@ export const register: Register = on => {
     const L = (long: string, short: string, min: string = short) => (tiny ? min : narrow ? short : long)
     const rowLabel = (text: string): RenderElement | null =>
       tiny ? null : (
-        <Box width={9}>
-          <Text dimColor>{text}</Text>
+        <Box width={9} flexShrink={0}>
+          <Text dimColor={!lit} wrap="truncate-end">{text}</Text>
         </Box>
       )
     const twoPhase = duo && !dueto.single
@@ -1912,14 +1916,14 @@ export const register: Register = on => {
             />
           ) : isLive(t) ? (
             t.kind === 'agent' ? (
-              <Button key={`s-${t.id}`} label="Parar" dimColor onPress={() => stopTask($, t)} />
+              <Button key={`s-${t.id}`} label="Parar" dimColor={dim(true)} onPress={() => stopTask($, t)} />
             ) : null
           ) : (
             <Button
               key={`r-${t.id}`}
               label="✕"
               plain
-              dimColor
+              dimColor={dim(true)}
               onPress={() => update($, tasksA, list => list.filter(x => x.id !== t.id))}
             />
           )}
@@ -2041,15 +2045,15 @@ export const register: Register = on => {
             {asking && qMax > 0 && (
               <Box flexDirection="row" gap={1} alignItems="center">
                 <Text dimColor>{`${qTop + 1}-${qTop + qWin.length} de ${qAll.length}`}</Text>
-                <Button key="q-up" label="↑" dimColor={qTop === 0} onPress={() => qScroll(-Math.max(1, qRoom - 1))} />
-                <Button key="q-down" label="↓" dimColor={qTop >= qMax} onPress={() => qScroll(Math.max(1, qRoom - 1))} />
+                <Button key="q-up" label="↑" dimColor={dim(qTop === 0)} onPress={() => qScroll(-Math.max(1, qRoom - 1))} />
+                <Button key="q-down" label="↓" dimColor={dim(qTop >= qMax)} onPress={() => qScroll(Math.max(1, qRoom - 1))} />
               </Box>
             )}
             {asking && <Button key="q-all" label="Ver inteira" onPress={showWhole} />}
             {tab === 'output' && maxBack > 0 && (
               <Box flexDirection="row" gap={1}>
-                <Button key="out-up" label="↑" dimColor={outBack >= maxBack} onPress={() => scroll(Math.max(1, content - 1))} />
-                <Button key="out-down" label="↓" dimColor={outBack === 0} onPress={() => scroll(-Math.max(1, content - 1))} />
+                <Button key="out-up" label="↑" dimColor={dim(outBack >= maxBack)} onPress={() => scroll(Math.max(1, content - 1))} />
+                <Button key="out-down" label="↓" dimColor={dim(outBack === 0)} onPress={() => scroll(-Math.max(1, content - 1))} />
               </Box>
             )}
             {isAgent && (
@@ -2058,14 +2062,14 @@ export const register: Register = on => {
                   key="tab-act"
                   label="Atividade"
                   variant={tab === 'activity' ? 'primary' : undefined}
-                  dimColor={tab !== 'activity'}
+                  dimColor={dim(tab !== 'activity')}
                   onPress={() => pickTab('activity')}
                 />
                 <Button
                   key="tab-out"
                   label="Saída"
                   variant={tab === 'output' ? 'primary' : undefined}
-                  dimColor={tab !== 'output'}
+                  dimColor={dim(tab !== 'output')}
                   onPress={() => pickTab('output')}
                 />
               </Box>
@@ -2159,14 +2163,14 @@ export const register: Register = on => {
             <Text dimColor>{fit(counts, cols - 60)}</Text>
             <Box flexGrow={1} />
             {pages > 1 && <Text dimColor>{`página ${listPage + 1} de ${pages}`}</Text>}
-            {pages > 1 && listPage > 0 && <Button key="pg-prev" label="‹ Recentes" dimColor onPress={() => turn(-1)} />}
-            {pages > 1 && listPage < pages - 1 && <Button key="pg-next" label="Anteriores ›" dimColor onPress={() => turn(1)} />}
+            {pages > 1 && listPage > 0 && <Button key="pg-prev" label="‹ Recentes" dimColor={dim(true)} onPress={() => turn(-1)} />}
+            {pages > 1 && listPage < pages - 1 && <Button key="pg-next" label="Anteriores ›" dimColor={dim(true)} onPress={() => turn(1)} />}
             {finished > 0 && (
               <Button
                 key="clear-done"
                 label="Limpar concluídas"
                 plain
-                dimColor
+                dimColor={dim(true)}
                 onPress={() => update($, tasksA, list => list.filter(isLive))}
               />
             )}
@@ -2245,7 +2249,7 @@ export const register: Register = on => {
         key={`mode-${id}`}
         label={MODE_LABEL[id]}
         variant={mode === id ? 'primary' : undefined}
-        dimColor={mode !== id}
+        dimColor={dim(mode !== id)}
         onPress={() => setMode($, id)}
       />
     )
@@ -2276,7 +2280,7 @@ export const register: Register = on => {
               key={`m-${m.id}`}
               label={narrow ? m.name.split(' ')[0] : m.name}
               variant={isSel ? 'primary' : undefined}
-              dimColor={!isSel}
+              dimColor={dim(!isSel)}
               onPress={() => pickModel($, m.id)}
             />
             <Box flexGrow={1} />
@@ -2366,17 +2370,19 @@ export const register: Register = on => {
       <Box flexDirection="column" {...shell}>
         {/* cabeçalho: marca e estado */}
         <Box flexDirection="row" gap={2} alignItems="center">
-          <Text color={brandColor} bold>{brand}</Text>
+          <Box flexShrink={0}>
+            <Text color={brandColor} bold wrap="truncate-end">{brand}</Text>
+          </Box>
           {/* No desktop o texto é proporcional: a linha corta sozinha na borda, sem estimativa. */}
           <Box flexGrow={1} flexShrink={1} minWidth={0}>
             <Text dimColor wrap="truncate-end">{isDesktop ? status : fit(status, statusCells)}</Text>
           </Box>
           {/* Dueto: um modelo planeja, outro executa o plano */}
-          <Button key="dueto" label={duetoLabel} variant={duo ? 'primary' : undefined} dimColor={!duo} onPress={() => toggleDueto($)} />
+          <Button key="dueto" label={duetoLabel} variant={duo ? 'primary' : undefined} dimColor={dim(!duo)} onPress={() => toggleDueto($)} />
           {wide && (
-            <Button key="confirm" label={confirm ? 'Confirmar envio ✓' : 'Confirmar envio'} dimColor={!confirm} onPress={() => setConfirm($, !confirm)} />
+            <Button key="confirm" label={confirm ? 'Confirmar envio ✓' : 'Confirmar envio'} dimColor={dim(!confirm)} onPress={() => setConfirm($, !confirm)} />
           )}
-          <Button key="collapse" label={miniLabel} role="dismiss" dimColor onPress={() => update($, collapsedA, () => true)} />
+          <Button key="collapse" label={miniLabel} role="dismiss" dimColor={dim(true)} onPress={() => update($, collapsedA, () => true)} />
         </Box>
 
         {/* Dueto: as duas fases; a marcada é a que os cartões e o esforço ajustam */}
@@ -2389,7 +2395,7 @@ export const register: Register = on => {
                   key="ph-plan"
                   label={execHeld ? L('✓ Plano', '✓') : L('1 Plano', '1')}
                   variant={editPlan ? 'primary' : undefined}
-                  dimColor={!editPlan}
+                  dimColor={dim(!editPlan)}
                   onPress={() => (execHeld ? undefined : update($, duetoA, (d): DuetoState => ({ ...d, edit: 'plan' })))}
                 />
                 {pill(dueto.plan.model, planEffort, 'pill-fp')}
@@ -2398,7 +2404,7 @@ export const register: Register = on => {
                   key="ph-exec"
                   label={L('2 Execução', '2')}
                   variant={!editPlan ? 'primary' : undefined}
-                  dimColor={editPlan}
+                  dimColor={dim(editPlan)}
                   onPress={() => update($, duetoA, (d): DuetoState => ({ ...d, edit: 'exec' }))}
                 />
                 {pill(choice.model, execEffort, 'pill-fx', ultra, choice.helper && cols >= 96)}
@@ -2415,7 +2421,7 @@ export const register: Register = on => {
               <Button
                 key="ph-single"
                 label={dueto.single ? L('Com plano', 'Com plano', '2 fases') : L('Sem plano', 'Sem plano', '1 fase')}
-                dimColor
+                dimColor={dim(true)}
                 onPress={() => {
                   void pauseHeld($)
                   const toSingle = !dueto.single
@@ -2441,6 +2447,7 @@ export const register: Register = on => {
               module: './cards.tsx',
               width: cols - 2,
               props: {
+                strong: lit,
                 cardCells,
                 gap: cardGap,
                 cards: MODELS.map(m => ({
@@ -2463,8 +2470,8 @@ export const register: Register = on => {
         ) : (
           <Box flexDirection="row" gap={2} alignItems="center" marginTop={duo ? gapEffort : gapCards}>
             {!tiny && (
-              <Box width={9}>
-                <Text dimColor>Modelo</Text>
+              <Box width={9} flexShrink={0}>
+                <Text dimColor={!lit}>Modelo</Text>
               </Box>
             )}
             <Box flexDirection="row" gap={1} alignItems="center">
@@ -2475,7 +2482,7 @@ export const register: Register = on => {
                     key={`m-${m.id}`}
                     label={`${narrow ? m.name.split(' ')[0] : m.name}${sugModel === m.id ? ' ★' : ''}`}
                     variant={active.model === m.id ? 'primary' : undefined}
-                    dimColor={active.model !== m.id}
+                    dimColor={dim(active.model !== m.id)}
                     onPress={() => pickModel($, m.id)}
                   />
                 </Box>
@@ -2494,7 +2501,7 @@ export const register: Register = on => {
                 key={`e-${ef}`}
                 label={narrow ? EF[ef] : ef}
                 variant={effort === ef ? 'primary' : undefined}
-                dimColor={effort !== ef}
+                dimColor={dim(effort !== ef)}
                 onPress={() => pickEffort(ef)}
               />
             ))}
@@ -2502,7 +2509,7 @@ export const register: Register = on => {
               key="e-ultracode"
               label={ultra ? L('Ultracode ✓', 'Ultra ✓') : L('Ultracode', 'Ultra')}
               variant={ultra ? 'primary' : undefined}
-              dimColor={!ultra}
+              dimColor={dim(!ultra)}
               onPress={pickUltra}
             />
           </Box>
@@ -2513,15 +2520,15 @@ export const register: Register = on => {
               key="helper"
               label={choice.helper ? L('Apoio Haiku ✓', '+Haiku ✓') : L('Apoio Haiku', '+Haiku')}
               variant={choice.helper ? 'primary' : undefined}
-              dimColor={!choice.helper}
+              dimColor={dim(!choice.helper)}
               onPress={() => toggleHelper($)}
             />
           )}
           {choice.isOverride && suggestion && (
-            <Button key="reset" label={!narrow && (isDesktop || cols >= 112) ? '↺ Sugestão' : '↺'} dimColor onPress={resetChoice} />
+            <Button key="reset" label={!narrow && (isDesktop || cols >= 112) ? '↺ Sugestão' : '↺'} dimColor={dim(true)} onPress={resetChoice} />
           )}
           {draft.trim() && !held && !tiny && (
-            <Button key="ai" label={aiBusy ? L('Consultando…', '…') : L('Haiku opina', 'Opinar')} dimColor onPress={() => (aiBusy ? undefined : askHaiku($))} />
+            <Button key="ai" label={aiBusy ? L('Consultando…', '…') : L('Haiku opina', 'Opinar')} dimColor={dim(true)} onPress={() => (aiBusy ? undefined : askHaiku($))} />
           )}
         </Box>
 
@@ -2546,7 +2553,7 @@ export const register: Register = on => {
             key="iso"
             label={choice.isolated ? L('Worktree ✓', 'Worktree ✓', 'WT ✓') : L('Worktree', 'Worktree', 'WT')}
             variant={choice.isolated ? 'primary' : undefined}
-            dimColor={!choice.isolated}
+            dimColor={dim(!choice.isolated)}
             onPress={() => {
               void pauseHeld($)
               return update($, choiceA, c => ({ ...c, isolated: !c.isolated }))
@@ -2585,7 +2592,7 @@ export const register: Register = on => {
                     variant="primary"
                     onPress={() => fireHeld($, held.id)}
                   />
-                  <Button key="cancel" label={tiny ? '✕' : 'Cancelar'} dimColor onPress={() => cancelHeld($)} />
+                  <Button key="cancel" label={tiny ? '✕' : 'Cancelar'} dimColor={dim(true)} onPress={() => cancelHeld($)} />
                 </Box>
               </Box>
             ) : (
@@ -2612,7 +2619,7 @@ export const register: Register = on => {
                       variant="primary"
                       onPress={() => fireHeld($, held.id)}
                     />
-                    <Button key="cancel" label={tiny ? '✕' : 'Cancelar'} dimColor onPress={() => cancelHeld($)} />
+                    <Button key="cancel" label={tiny ? '✕' : 'Cancelar'} dimColor={dim(true)} onPress={() => cancelHeld($)} />
                   </Box>
                 </Box>
               </Box>
