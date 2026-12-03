@@ -5,7 +5,7 @@
 Thanks for helping. Maestro follows a simple branch flow:
 
 - **`desenv`** is the development branch and the default branch. **Open every pull request against `desenv`**, from a fork or from a branch named after the issue (for example `fix-countdown`).
-- **`staging`** and **`main`** only receive promotions made by the maintainers (`desenv` to `staging`, then `staging` to `main`). Direct pushes are blocked, and pull requests to these branches from anywhere else are closed automatically.
+- **`staging`** and **`main`** only receive promotions made by the maintainers (`desenv` to `staging`, then `staging` to `main`). Direct pushes are blocked, and pull requests to these branches from anywhere else fail an automatic check and cannot be merged.
 - `main` is what the Claude plugin directory and the releases are built from.
 
 Before opening a pull request:
@@ -23,7 +23,7 @@ By contributing, you agree that your contribution is licensed under the [MIT lic
 Obrigado por ajudar. O Maestro segue um fluxo simples de branches:
 
 - **`desenv`** é a branch de desenvolvimento e a branch padrão. **Abra todo pull request para a `desenv`**, a partir de um fork ou de uma branch com o nome da tarefa (por exemplo `fix-contagem`).
-- **`staging`** e **`main`** só recebem promoções feitas pelos mantenedores (`desenv` para `staging`, depois `staging` para `main`). Push direto é bloqueado, e pull requests para essas branches vindos de qualquer outro lugar são fechados automaticamente.
+- **`staging`** e **`main`** só recebem promoções feitas pelos mantenedores (`desenv` para `staging`, depois `staging` para `main`). Push direto é bloqueado, e pull requests para essas branches vindos de qualquer outro lugar falham numa checagem automática e não podem ser mesclados.
 - A `main` é a base do diretório de plugins do Claude e das releases.
 
 Antes de abrir um pull request:
