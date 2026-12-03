@@ -17,6 +17,29 @@ export type Suggestion = {
   source: 'heuristica' | 'haiku'
   // Apoio Haiku: o modelo principal delega leituras, buscas e resumos a um ajudante Haiku.
   helper: boolean
+  // Dueto: quem planeja e quem executa, quando a tarefa roda em duas fases.
+  duet?: Duet
+}
+
+// As duas fases do modo Dueto. `single`: tarefa simples, roda direto, sem plano.
+export type PhaseChoice = { model: ModelId; effort: Effort }
+export type Duet = { plan: PhaseChoice; exec: PhaseChoice; single: boolean }
+export type Phase = 'plan' | 'exec'
+
+// Modo Dueto: ligado, a escolha da fase de plano e qual fase a barra está ajustando.
+// A fase de execução usa a escolha normal (Choice).
+export type DuetoState = { on: boolean; plan: PhaseChoice; edit: Phase; single: boolean; planOverride: boolean }
+
+// Uma tarefa em duas fases em andamento na conversa principal.
+// planning: o modelo de plano está trabalhando; asking: o plano terminou numa pergunta
+// e espera a sua resposta; ready: plano pronto, execução à espera da confirmação.
+export type Flow = {
+  id: string
+  text: string
+  plan: PhaseChoice
+  exec: { model: ModelId; effort: Effort; ultra: boolean; helper: boolean }
+  stage: 'planning' | 'asking' | 'ready'
+  at: number
 }
 
 export type Choice = {
@@ -73,6 +96,9 @@ export type Task = {
   lastActivityAt?: number
   // A pergunta do agente, quando ele parou esperando a sua resposta.
   question?: string
+  // Dueto: a fase desta tarefa. No agente de plano, `then` guarda quem executa depois.
+  phase?: Phase
+  then?: { model: ModelId; effort: Effort; helper: boolean; isolated: boolean }
 }
 
 // Uma tarefa encerrada, guardada para o relatório de custo e acerto.
@@ -93,6 +119,7 @@ export type HistoryEntry = {
   helperCache: number
   cost: number
   costSolo: number
+  phase?: Phase
 }
 
 export type Held = {
@@ -105,11 +132,14 @@ export type Held = {
   // desde quando está segurada. Ficam no estado para sobreviver a uma recarga do mod.
   raw?: string
   since?: number
+  // Dueto: esta contenção é a execução de um plano pronto (e de qual tarefa).
+  kind?: 'exec'
+  flowId?: string
 }
 
 // Uma escolha à espera do turno da conversa (casada pelo texto) ou já ligada a um turno.
-export type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
-export type TurnChoice = { model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number }
+export type Pending = { text: string; model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number; phase?: Phase; flowId?: string }
+export type TurnChoice = { model: ModelId; effort: Effort; ultra: boolean; helper: boolean; at: number; phase?: Phase; flowId?: string }
 
 export type LastRun = { model: ModelId; effort: Effort; ultra?: boolean; isLive: boolean }
 
@@ -133,6 +163,8 @@ declare module 'claude-code' {
       turns: Record<string, TurnChoice>
       beat: number
       hasUi: boolean
+      dueto: DuetoState
+      flow: Flow | null
     }
   }
 }
