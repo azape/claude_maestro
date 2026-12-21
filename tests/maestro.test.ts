@@ -1,15 +1,17 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 import { CALIBRATION } from '../hooks/calibration'
 import { duetFor, parseAi, recommend } from '../hooks/recommend'
 import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from '../hooks/activity'
-import { humanPart } from '../hooks/util'
+import { edgeTags, humanPart, voiceSignal } from '../hooks/util'
 import { execAgentPrompt } from '../hooks/duet'
 
 const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows,
     bodyColumns: 120,
@@ -25,11 +27,11 @@ const REFACTOR = 'refatorar a arquitetura do módulo de pagamentos, tem uma race
 const USAGE = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
 
 // Tudo o que o motor responderia abaixo do mod, para a sessão poder iniciar.
-function engine(on: Parameters<Parameters<typeof test>[1]>[1]) {
+function engine(on: Parameters<TestBody>[1]) {
   mock.store(on)
   on('session.start', ($, e) => ({ cwd: e.cwd }))
-  on('command.register', () => ({ value: 'ok' }))
-  on('agent.register', () => ({ value: 'ok' }))
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('agent.register', ($, e) => ({ value: { agent: e.name } }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
   on('agent.list', () => ({ value: [] }))
   on('settings.read', ($, e, next) => {
@@ -67,7 +69,7 @@ async function selected(ui: Ui): Promise<string | undefined> {
   return undefined
 }
 
-const startSession = ($: Parameters<Parameters<typeof test>[1]>[0]) =>
+const startSession = ($: Parameters<TestBody>[0]) =>
   $.session.start({ cwd: '/tmp', surface: 'desktop', isInteractive: true })
 
 test('heurística: consulta, mecânico, dia a dia e difícil caem nas faixas certas', async () => {
@@ -145,7 +147,7 @@ test('ao enviar uma tarefa: segura, sugere, o Haiku refina e envia sozinho após
   expect(await ui.find({ key: 'send-now' })).toBeUndefined()
 
   const started = await $.turn.start({ text: JIRA, turnId: 'a1' })
-  for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-6', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
   expect(steps[0]).toBe('haiku/medium')
@@ -188,14 +190,14 @@ test('conversa ocupada: a próxima tarefa vira agente paralelo e as duas aparece
   })
   on('agent.spawn', ($, e) => {
     types.push(String((e as unknown as Record<string, unknown>).subagent_type))
-    return { model: 'claude-opus-5-5', agentId: 'ag1' }
+    return { model: 'claude-opus-5-6', agentId: 'ag1' }
   })
   await startSession($)
   const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   // a conversa principal começa uma tarefa e segue ocupada
   const started = await $.turn.start({ text: JIRA, turnId: 'm1' })
-  for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: started.turnId, index: 0, model: 'claude-opus-5-6', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
   const label = async (re: RegExp) => (await ui.findAll({ type: 'Button' })).some(b => re.test(String(b.props.label)))
@@ -253,10 +255,10 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
   const short = await $.prompt.submit({ text: 'sim, pode aplicar', origin: SDK, wait: false })
   expect(short.drop).toBeUndefined()
   const t0 = await $.turn.start({ text: 'sim, pode aplicar', turnId: 's1' })
-  for await (const _ of $.turn.step({ turnId: t0.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t0.turnId, index: 0, model: 'claude-opus-5-6', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
-  expect(steps[0]).toBe('claude-opus-5-5/high')
+  expect(steps[0]).toBe('claude-opus-5-6/high')
   await $.turn.complete({ turnId: 's1', answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
 
   // manual: já escolhido, sem contenção
@@ -266,7 +268,7 @@ test('escolha manual não pede confirmação e respostas curtas seguem na conver
   expect(r.drop).toBeUndefined()
   expect(seen).toContain(REFACTOR)
   const t1 = await $.turn.start({ text: REFACTOR, turnId: 's2' })
-  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-opus-5-6', effort: 'high', messageCount: 1 })) {
     // consome o stream
   }
   expect(steps[1]).toBe('haiku/low')
@@ -332,7 +334,7 @@ test('Ultracode por tarefa: liga só ao rodar, a próxima tarefa desliga, e as l
   await ui.press({ key: 'send-now' })
   expect(commands).toEqual(['/effort ultracode'])
   const t1 = await $.turn.start({ text: REFACTOR, turnId: 'u1' })
-  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t1.turnId, index: 0, model: 'claude-sonnet-5-6', effort: 'medium', messageCount: 1 })) {
     // consome o stream
   }
   // o Ultracode não troca o esforço: roda no nível escolhido, com os fluxos de trabalho ligados
@@ -389,7 +391,7 @@ test('Ultracode indisponível: a tarefa segue no esforço escolhido, sem travar'
   await ui.press({ key: 'send-now' })
   expect(submitted).toEqual([REFACTOR])
   const t = await $.turn.start({ text: REFACTOR, turnId: 'x1' })
-  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-6', effort: 'medium', messageCount: 1 })) {
     // consome o stream
   }
   expect(steps[0]).toMatch(/\/medium$/)
@@ -483,7 +485,7 @@ test('as barras de aderência acompanham a escolha do Haiku, inclusive Opus e Fa
   for (const [raw, id] of [
     ['{"model":"opus","effort":"high","reason":"x"}', 'opus'],
     ['{"model":"Fable","effort":"xhigh","reason":"x"}', 'fable'],
-    ['{"model":"claude-opus-5-5","effort":"max","reason":"x"}', 'opus'],
+    ['{"model":"claude-opus-5-6","effort":"max","reason":"x"}', 'opus'],
   ] as const) {
     const s = parseAi(raw, base)!
     expect(s.model).toBe(id)
@@ -512,7 +514,7 @@ test('/maestro calibrar mostra a tabela com heurística e Haiku', async ($, on) 
     }
   })
   await startSession($)
-  const r = await $.command.run({ command: 'maestro', args: 'calibrar' })
+  const r = await $.command.run({ command: 'maestro', args: 'calibrar' } as never)
   expect(r.text).toMatch(/Calibração das sugestões/)
   expect(r.text).toMatch(/\| opus \+ apoio \| ✓ opus · medium \+ apoio \| ✓ opus · medium \+ apoio \|/)
   expect(r.text).toMatch(/\| opus \| ✓ opus · medium \| ✓ opus · medium \|/)
@@ -558,7 +560,7 @@ test('Fable escolhido à mão vale para a próxima mensagem, mesmo curta, e sobr
   })
   const step = async (turnId: string, text: string) => {
     const t = await $.turn.start({ text, turnId })
-    for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
+    for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-6', effort: 'medium', messageCount: 1 })) {
       // consome o stream
     }
     await $.turn.complete({ turnId: t.turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
@@ -572,14 +574,14 @@ test('Fable escolhido à mão vale para a próxima mensagem, mesmo curta, e sobr
   expect(r.drop).toBeUndefined()
   // um aviso de agente abre um turno antes da mensagem: não pode consumir a escolha
   await step('n1', '<task-notification>agente terminou</task-notification>')
-  expect(steps[0]).toBe('claude-opus-5-5/medium')
+  expect(steps[0]).toBe('claude-opus-5-6/medium')
   await step('s1', 'sim, pode seguir')
   expect(steps[1]).toBe('fable/medium')
 
   // a escolha manual vale uma vez: a próxima resposta curta volta ao modelo da sessão
   await $.prompt.submit({ text: 'ok, obrigado', origin: SDK, wait: false })
   await step('s2', 'ok, obrigado')
-  expect(steps[2]).toBe('claude-opus-5-5/medium')
+  expect(steps[2]).toBe('claude-opus-5-6/medium')
   await ui.unmount()
 })
 
@@ -603,7 +605,7 @@ test('Fable escolhido durante a espera roda em Fable, mesmo começando bem depoi
   // a mensagem ficou na fila atrás de outra tarefa e começa minutos depois
   await clock.advance(5 * 60 * 1000)
   const t = await $.turn.start({ text: JIRA, turnId: 'f1' })
-  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-6', effort: 'medium', messageCount: 1 })) {
     // consome o stream
   }
   expect(steps[0]).toBe('fable/medium')
@@ -616,7 +618,7 @@ test('worktree: sempre visível; ligado, a tarefa vai em paralelo numa cópia me
   const types: string[] = []
   on('agent.spawn', ($, e) => {
     types.push(String((e as unknown as Record<string, unknown>).subagent_type))
-    return { model: 'claude-sonnet-5-5', agentId: 'ag1' }
+    return { model: 'claude-sonnet-5-6', agentId: 'ag1' }
   })
   await startSession($)
   const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
@@ -692,13 +694,13 @@ test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o 
 
   // o turno da conversa usa Opus e registra a tarefa com o apoio
   const t = await $.turn.start({ text: submitted[0]!, turnId: 'm1' })
-  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-6', effort: 'medium', messageCount: 1 })) {
     // consome
   }
   expect(models[0]).toBe('opus')
 
   // o modelo chama o ajudante: ele aparece dentro da tarefa
-  await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'azape-maestro:apoio' })
+  await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'azape-maestro:apoio' } as never)
   const pillAlt = async () => (await ui.findAll({ type: 'Svg' })).map(s => String(s.props.alt))
   expect((await pillAlt()).some(a => /Opus 5\.5, esforço medium, com apoio Haiku/.test(a))).toBe(true)
   expect(await ui.find({ type: 'Text', text: /Haiku: ler logs do consumer/ })).toBeDefined()
@@ -745,7 +747,7 @@ test('Apoio Haiku: some com a Haiku, liga e desliga à mão e acompanha o agente
   const spawned: string[] = []
   on('agent.spawn', ($, e) => {
     spawned.push(e.prompt)
-    return { model: 'claude-opus-5-5', agentId: 'ag1' }
+    return { model: 'claude-opus-5-6', agentId: 'ag1' }
   })
   await startSession($)
   const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND(12) })
@@ -802,7 +804,7 @@ test('agente paralelo: atividade e saída lidas da conversa dele, aviso quando p
 test('detalhe de agente paralelo: abas de atividade e saída, campo de mensagem em linha própria', async ($, on) => {
   engine(on)
   const clock = mock.clock(on)
-  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ag1' }))
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-6', agentId: 'ag1' }))
   on('model.complete', () => ({ value: { isAnswered: false as const, reason: 'aborted' as const, usage: USAGE } }))
   await startSession($)
   const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND(13) })
@@ -872,7 +874,7 @@ test('contenção nas versões novas: rascunho visto, origem não atestada e ane
   const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   // o campo de mensagem foi lido enquanto a pessoa digitava: mesmo assim, segura
-  await $.prompt.edit({ text: REFACTOR, cursor: REFACTOR.length } as never).catch(() => undefined)
+  await ($.prompt as unknown as { edit?: (a: unknown) => Promise<unknown> }).edit?.({ text: REFACTOR, cursor: REFACTOR.length })?.catch(() => undefined)
   const r1 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   expect(r1.drop).toMatch(/Maestro/)
   await ui.press({ key: 'cancel' })
@@ -889,7 +891,7 @@ test('contenção nas versões novas: rascunho visto, origem não atestada e ane
   const r4 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false, attachments: [{ type: 'image', mediaType: 'image/png' }] } as never)
   expect(r4.drop).toBeUndefined()
   const t = await $.turn.start({ text: REFACTOR, turnId: 'att' })
-  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-6', effort: 'low', messageCount: 1 })) {
     // consome
   }
   expect(steps[0]).toMatch(/^(opus|fable)\//)
@@ -988,7 +990,7 @@ test('sessão retomada: o modelo escolhido à mão vale mesmo com bloco do siste
   expect(r.drop).toBeUndefined()
   // o turno chega com o bloco na frente: a escolha pendente ainda casa
   const t = await $.turn.start({ text: `${REMINDER}${JIRA}`, turnId: 'r1' })
-  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-opus-5-6', effort: 'medium', messageCount: 1 })) {
     // consome
   }
   expect(steps[0]).toBe('fable/high')
@@ -1003,8 +1005,8 @@ test('app sem tela ao abrir: depois de ver a tela uma vez, a primeira mensagem d
   mock.store(on, { uiSeen: { tela: true } })
   const clock = mock.clock(on)
   on('session.start', ($, e) => ({ cwd: e.cwd }))
-  on('command.register', () => ({ value: 'ok' }))
-  on('agent.register', () => ({ value: 'ok' }))
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('agent.register', ($, e) => ({ value: { agent: e.name } }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
   on('agent.list', () => ({ value: [] }))
   on('settings.read', ($, e, next) => {
@@ -1053,7 +1055,7 @@ test('turno de subagente não ocupa a conversa nem leva a escolha da mensagem', 
   // Um subagente começa com o mesmo texto (o modelo repassou o pedido): não é o turno da conversa.
   await $.turn.start({ text: REFACTOR, turnId: 'sub', agentId: 'ag9' })
   const t = await $.turn.start({ text: REFACTOR, turnId: 'principal' })
-  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })) {
+  for await (const _ of $.turn.step({ turnId: t.turnId, index: 0, model: 'claude-sonnet-5-6', effort: 'low', messageCount: 1 })) {
     // consome o stream
   }
   expect(steps[0]).toBe('opus/medium')
@@ -1113,7 +1115,7 @@ test('Dueto: regra local das duas fases e as fases vindas da Haiku', async () =>
 })
 
 // O que o motor responde num fluxo de duas fases na conversa.
-function duetEngine(on: Parameters<Parameters<typeof test>[1]>[1]) {
+function duetEngine(on: Parameters<TestBody>[1]) {
   engine(on)
   const clock = mock.clock(on)
   on('ui.toast', () => ({ value: undefined }))
@@ -1232,7 +1234,7 @@ test('Dueto em paralelo: o agente de plano sai com a nota de plano; a execução
   const spawned: { type: string; prompt: string }[] = []
   on('agent.spawn', ($, e) => {
     spawned.push({ type: String((e as unknown as Record<string, unknown>).subagent_type), prompt: e.prompt })
-    return { model: 'claude-opus-5-5', agentId: `ag${spawned.length}` }
+    return { model: 'claude-opus-5-6', agentId: `ag${spawned.length}` }
   })
   const { clock } = duetEngine(on)
   await startSession($)
@@ -1346,4 +1348,43 @@ test('respiro entre as linhas no desktop: linhas de botões vizinhas nunca encos
   const term = await $.ui.mount({ plugin: 'azape-maestro', surface: 'terminal', ...BAND(30) })
   expect((await term.find({ key: 'row-mode' }))?.props.marginTop).toBe(1)
   await term.unmount()
+})
+
+test('modo voz: sinais reconhecidos e os que não são voz', async () => {
+  expect(voiceSignal({ text: REFACTOR, attachments: [{ type: 'audio', mediaType: 'audio/webm' }] })).toBe('áudio anexado')
+  expect(voiceSignal({ text: `<voice-transcript>x</voice-transcript>\n${REFACTOR}` })).toBe('bloco <voice-transcript>')
+  expect(voiceSignal({ text: REFACTOR, context: ['The user is speaking in voice mode.'] })).toBe('contexto de voz')
+  expect(voiceSignal({ text: REFACTOR, dictated: true })).toBe('ditado no campo')
+  expect(voiceSignal({ text: `<system-reminder>lembrete</system-reminder>\n${REFACTOR}`, attachments: [{ type: 'image' }] })).toBe(null)
+  expect(edgeTags(`<a>1</a> meio <b>2</b>`)).toEqual(['a', 'b'])
+})
+
+test('modo voz: a mensagem falada segue intacta, sem contenção, e a barra avisa', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
+
+  const spoken = `<voice-transcript>ok</voice-transcript>\n${REFACTOR}`
+  const r = await $.prompt.submit({ text: spoken, origin: SDK, wait: false })
+  expect(r.drop).toBeUndefined()
+  expect(submitted).toEqual([spoken])
+  expect(await ui.find({ type: 'Text', text: /Modo voz/ })).toBeDefined()
+
+  // dentro da janela de voz, a próxima mensagem também passa direto
+  const r2 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r2.drop).toBeUndefined()
+
+  // /maestro voz alterna à mão: desliga, e a tarefa volta a ser segurada
+  const off = await $.command.run({ command: 'maestro', args: 'voz' } as never)
+  expect(off.text).toMatch(/fora do modo voz/)
+  const r3 = await $.prompt.submit({ text: `${REFACTOR} agora`, origin: SDK, wait: false })
+  expect(r3.drop).toMatch(/Maestro/)
+  await ui.unmount()
 })

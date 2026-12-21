@@ -17,7 +17,7 @@ export type ModelInfo = {
   price: { in: number; out: number; cache: number }
 }
 
-// Últimos modelos públicos (nov/2026). O Maestro pede o modelo ao Claude Code pelo
+// Últimos modelos públicos (21/dez/2026; a Haiku mais nova segue sendo a 5.5). O Maestro pede o modelo ao Claude Code pelo
 // alias da família (haiku, sonnet, opus, fable), que resolve para a versão mais nova;
 // nome, id completo e preço aqui servem para a barra e para o custo estimado. Os quatro
 // aceitam os cinco níveis de esforço; o padrão é medium, exceto no Fable (high).
@@ -39,8 +39,8 @@ export const MODELS: ModelInfo[] = [
   },
   {
     id: 'sonnet',
-    name: 'Sonnet 5.5',
-    fullId: 'claude-sonnet-5-5',
+    name: 'Sonnet 5.6',
+    fullId: 'claude-sonnet-5-6',
     tagline: 'o dia a dia',
     bestFor: 'features, bugs comuns, testes, revisão de PR',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -53,8 +53,8 @@ export const MODELS: ModelInfo[] = [
   },
   {
     id: 'opus',
-    name: 'Opus 5.5',
-    fullId: 'claude-opus-5-5',
+    name: 'Opus 5.6',
+    fullId: 'claude-opus-5-6',
     tagline: 'complexo',
     bestFor: 'arquitetura, refatoração grande, bugs difíceis, segurança',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -105,7 +105,7 @@ export function model(id: string): ModelInfo {
   return MODELS.find(m => m.id === id) ?? OTHER
 }
 
-// "claude-opus-5-5" -> "opus"
+// "claude-opus-5-6" -> "opus"
 export function family(fullId: string): ModelId | undefined {
   return MODELS.find(m => fullId.toLowerCase().includes(m.id))?.id
 }

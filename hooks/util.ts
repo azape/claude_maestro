@@ -54,6 +54,43 @@ export function humanPart(text: string): string {
 }
 export const hasNoticeBlocks = (text: string) => humanPart(text) !== text.trim()
 
+// Modo voz: a mensagem chegou falada, não digitada. Nesse caso o Maestro não segura,
+// não troca modelo e não manda para agente: a conversa por voz precisa fluir, e um
+// agente em paralelo faz a voz ler o mesmo resultado duas vezes (por extenso e no resumo).
+// Sinais, em ordem: áudio anexado, um bloco de voz/ditado na borda da mensagem, um
+// contexto do app que fala em voz, ou o campo preenchido por ditado sem tecla digitada.
+const VOICE_WORD = /voice|voz|dictat|ditad|speech|spoken|transcri/i
+export type VoiceInput = {
+  text: string
+  attachments?: readonly { type: string; mediaType?: string }[]
+  context?: readonly string[]
+  dictated?: boolean
+}
+export function voiceSignal(e: VoiceInput): string | null {
+  if (e.attachments?.some(a => a.type === 'audio' || /^audio\//.test(a.mediaType ?? ''))) return 'áudio anexado'
+  const tags = edgeTags(e.text)
+  const tag = tags.find(t => VOICE_WORD.test(t))
+  if (tag) return `bloco <${tag}>`
+  if (e.context?.some(c => VOICE_WORD.test(c.slice(0, 400)))) return 'contexto de voz'
+  if (e.dictated) return 'ditado no campo'
+  return null
+}
+// Nomes dos blocos <tag>…</tag> que o app pôs no começo ou no fim da mensagem.
+export function edgeTags(text: string): string[] {
+  const out: string[] = []
+  let t = text
+  for (let i = 0; i < 12; i++) {
+    const a = t.match(EDGE_BLOCK_START)
+    const b = t.match(EDGE_BLOCK_END)
+    if (a?.[1]) out.push(a[1])
+    if (b?.[1] && b.index !== 0) out.push(b[1])
+    const next = t.replace(EDGE_BLOCK_START, '').replace(EDGE_BLOCK_END, '')
+    if (next === t) break
+    t = next
+  }
+  return out
+}
+
 // Worktree só existe para agente paralelo: ligado, a tarefa vai em paralelo em qualquer modo.
 export function resolveRoute(mode: Mode, mainBusy: boolean, worktree = false): 'main' | 'agent' {
   if (worktree || mode === 'agent') return 'agent'
