@@ -1147,7 +1147,7 @@ export const register: Register = on => {
             description: `Maestro: ${m.name} com esforço ${effort}`,
             prompt: AGENT_PROMPT,
             model: m.id,
-            effort,
+            effort: effort,
             background: true,
             permissionMode: 'default',
             // Em segundo plano ninguém vê o diálogo: a pergunta vai no texto final.
@@ -1158,7 +1158,7 @@ export const register: Register = on => {
             description: `Maestro: ${m.name} com esforço ${effort} em worktree isolada`,
             prompt: AGENT_PROMPT,
             model: m.id,
-            effort,
+            effort: effort,
             background: true,
             permissionMode: 'default',
             disallowedTools: ['AskUserQuestion'],
