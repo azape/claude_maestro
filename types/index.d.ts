@@ -24,7 +24,9 @@ export type Phase = 'plan' | 'exec'
 
 // Modo Dueto: ligado, a escolha da fase de plano e qual fase a barra está ajustando.
 // A fase de execução usa a escolha normal (Choice).
-export type DuetoState = { on: boolean; plan: PhaseChoice; edit: Phase; single: boolean; planOverride: boolean }
+// Modo voz: até quando o Maestro deixa as mensagens passarem direto, e se foi ligado à mão.
+export type VoiceState = { until: number; forced: boolean; why: string }
+export type DuetoState = { active: boolean; plan: PhaseChoice; edit: Phase; single: boolean; planOverride: boolean }
 
 // Uma tarefa em duas fases em andamento na conversa principal.
 // planning: o modelo de plano está trabalhando; asking: o plano terminou numa pergunta
@@ -94,7 +96,7 @@ export type Task = {
   question?: string
   // Dueto: a fase desta tarefa. No agente de plano, `then` guarda quem executa depois.
   phase?: Phase
-  then?: { model: ModelId; effort: Effort; helper: boolean; isolated: boolean }
+  execNext?: { model: ModelId; effort: Effort; helper: boolean; isolated: boolean }
 }
 
 // Uma tarefa encerrada, guardada para o relatório de custo e acerto.

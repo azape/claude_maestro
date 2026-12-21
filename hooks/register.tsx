@@ -1,18 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { Action, Choice, DuetoState, Effort, Flow, HistoryEntry, LastRun, Mode, ModelId, Pending, Phase, PhaseChoice, Suggestion, Task, TurnChoice } from '../types'
+import type { Action, Choice, DuetoState, VoiceState, Effort, Flow, HistoryEntry, LastRun, Mode, ModelId, Pending, Phase, PhaseChoice, Suggestion, Task, TurnChoice } from '../types'
 import { effortMeter, modelPill, modelPillDuo } from './art'
 import { HELPER_TYPE, MODELS, agentType, canHelp, costOf, family, fitEffort, fmtUsd, model } from './models'
 import { AI_PROMPT, capAuto, duetFor, parseAi, recommend } from './recommend'
 import { CALIBRATION } from './calibration'
 import { EXEC_HEAD, EXEC_MARK, EXEC_NOTE, PLAN_DONE, PLAN_MARK, execAgentPrompt, withPlan } from './duet'
 import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from './activity'
-import { clip, describeTool, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid } from './util'
+import { clip, describeTool, edgeTags, fmtDur, fmtTok, hasNoticeBlocks, humanPart, isLive, isPerson, isTaskText, resolveRoute, titleOf, uid, voiceSignal } from './util'
 
 type Engine = EngineInterface
 
-const VERSION = '0.11.0'
+const VERSION = '0.12.0'
 const COUNTDOWN = 15
 
 // Nome do plugin: chave do estado, prefixo dos tipos de agente e origem das mensagens.
@@ -48,7 +48,7 @@ const beatA = atom({ plugin: 'azape-maestro', key: 'beat' } as const, 0)
 const hasUiA = atom({ plugin: 'azape-maestro', key: 'hasUi' } as const, false)
 // Modo Dueto: a tarefa roda em duas fases, um modelo planeja e outro executa o plano.
 const duetoA = atom({ plugin: 'azape-maestro', key: 'dueto' } as const, {
-  on: false,
+  active: false,
   plan: { model: 'opus', effort: 'medium' },
   edit: 'plan',
   single: false,
@@ -56,6 +56,10 @@ const duetoA = atom({ plugin: 'azape-maestro', key: 'dueto' } as const, {
 })
 // A tarefa em duas fases em andamento na conversa principal (ou null).
 const flowA = atom({ plugin: 'azape-maestro', key: 'flow' } as const, null)
+// Modo voz: enquanto valer, toda mensagem passa direto, sem contenção, troca de modelo
+// ou agente. Detectado sozinho (a janela se renova a cada mensagem falada) ou ligado à mão.
+const voiceA = atom({ plugin: 'azape-maestro', key: 'voice' } as const, { until: 0, forced: false, why: '' })
+const VOICE_WINDOW_MS = 10 * 60 * 1000
 // A cor do modo Dueto: marca, seta entre as fases e contorno do envio em espera.
 const DUO = '#f0679e'
 const FLOW_STALE_MS = 6 * 60 * 60 * 1000
@@ -182,6 +186,10 @@ const turnText = new Map<string, string>()
 const early = new Map<string, Action[]>()
 let currentMain: string | null = null
 let observedDraft = false
+// Ditado no terminal: o campo foi preenchido pelo motor (ditado, colagem do app) sem
+// nenhuma tecla da pessoa desde que esvaziou. Só vale onde o mod vê as teclas.
+let typedSinceClear = false
+let lastChangeKind = ''
 let bandRenders = 0
 // A mensagem segurada que a barra já desenhou (id) e desde quando ela está segurada.
 // A contagem só começa depois que você consegue ver a barra com a mensagem: numa
@@ -267,7 +275,7 @@ async function resetDraft($: Engine) {
 // fase de plano fica no estado do Dueto. Sem `force`, o que você escolheu à mão fica.
 async function applySuggestion($: Engine, s: Suggestion, o: { force?: boolean; keepUltra?: boolean } = {}) {
   const d = await read($, duetoA)
-  const duet = d.on ? (s.duet ?? duetFor(s.model, s.effort)) : null
+  const duet = d.active ? (s.duet ?? duetFor(s.model, s.effort)) : null
   const pick: PhaseChoice = duet ? duet.exec : { model: s.model, effort: s.effort }
   const helper = s.helper && canHelp(pick.model)
   await update($, choiceA, c =>
@@ -281,12 +289,22 @@ async function applySuggestion($: Engine, s: Suggestion, o: { force?: boolean; k
     )
 }
 
+async function voiceOn($: Engine): Promise<boolean> {
+  const v: VoiceState = await read($, voiceA)
+  return v.forced || v.until > Date.now()
+}
+
+async function setVoice($: Engine, v: VoiceState) {
+  await update($, voiceA, () => v)
+  $.ui.invalidate('ui.render')
+}
+
 async function toggleDueto($: Engine) {
   await pauseHeld($)
-  const on = !(await read($, duetoA)).on
-  await update($, duetoA, (d): DuetoState => ({ ...d, on, edit: 'plan', planOverride: false }))
-  await $.store.set('dueto', on).catch(() => undefined)
-  diag($, `modo Dueto ${on ? 'ligado' : 'desligado'}`)
+  const active = !(await read($, duetoA)).active
+  await update($, duetoA, (d): DuetoState => ({ ...d, active, edit: 'plan', planOverride: false }))
+  await $.store.set('dueto', active).catch(() => undefined)
+  diag($, `modo Dueto ${active ? 'ligado' : 'desligado'}`)
   const s = await read($, suggestionA)
   if (s) await applySuggestion($, s)
 }
@@ -309,7 +327,7 @@ async function dispatchAgent(
   $: Engine,
   prompt: string,
   choice: Choice,
-  o: { phase?: Phase; then?: Task['then']; spawnPrompt?: string } = {},
+  o: { phase?: Phase; execNext?: Task['execNext']; spawnPrompt?: string } = {},
 ): Promise<void> {
   rememberLaunch(prompt)
   const effort = fitEffort(choice.model, choice.effort)
@@ -328,7 +346,7 @@ async function dispatchAgent(
     tools: 0,
     actions: [],
     ...(o.phase ? { phase: o.phase } : {}),
-    ...(o.then ? { then: o.then } : {}),
+    ...(o.execNext ? { execNext: o.execNext } : {}),
   }
   await update($, tasksA, list => [task, ...list].slice(0, 60))
   await refreshStatus($)
@@ -420,7 +438,7 @@ async function dispatchPlanner($: Engine, text: string, choice: Choice, plan: Ph
     { model: plan.model, effort: planEffort, ultra: false, isOverride: false, isolated: false, helper: planHelper },
     {
       phase: 'plan',
-      then: { model: choice.model, effort, helper: choice.helper && canHelp(choice.model), isolated: choice.isolated },
+      execNext: { model: choice.model, effort, helper: choice.helper && canHelp(choice.model), isolated: choice.isolated },
       spawnPrompt: withPlan(withNote(text, planHelper)),
     },
   )
@@ -430,23 +448,23 @@ const duetStarted = new Set<string>()
 async function continueDuet($: Engine, id: string) {
   if (duetStarted.has(id)) return
   const t = (await read($, tasksA)).find(x => x.id === id)
-  if (!t || t.phase !== 'plan' || !t.then || t.status !== 'done') return
+  if (!t || t.phase !== 'plan' || !t.execNext || t.status !== 'done') return
   duetStarted.add(id)
-  const then = t.then
-  await patchTask($, id, x => ({ ...x, then: undefined }))
+  const nx = t.execNext
+  await patchTask($, id, x => ({ ...x, execNext: undefined }))
   const plan = (t.answer || t.output || '').trim()
   if (plan.length < 40) {
     $.ui.toast('Dueto: o agente de plano terminou sem um plano; a execução não foi iniciada.', { timeoutMs: 10000 })
     diag($, 'dueto (agente): plano vazio, execução não iniciada')
     return
   }
-  diag($, `dueto (agente): plano pronto (${plan.length} letras), execução com ${then.model}/${then.effort}`)
-  $.ui.toast(`Plano pronto (${model(t.model).name}). Execução iniciada com ${model(then.model).name}, esforço ${then.effort}.`, { timeoutMs: 8000 })
+  diag($, `dueto (agente): plano pronto (${plan.length} letras), execução com ${nx.model}/${nx.effort}`)
+  $.ui.toast(`Plano pronto (${model(t.model).name}). Execução iniciada com ${model(nx.model).name}, esforço ${nx.effort}.`, { timeoutMs: 8000 })
   await dispatchAgent(
     $,
     t.prompt,
-    { model: then.model, effort: then.effort, ultra: false, isOverride: false, isolated: then.isolated, helper: then.helper },
-    { phase: 'exec', spawnPrompt: execAgentPrompt(withNote(t.prompt, then.helper), plan) },
+    { model: nx.model, effort: nx.effort, ultra: false, isOverride: false, isolated: nx.isolated, helper: nx.helper },
+    { phase: 'exec', spawnPrompt: execAgentPrompt(withNote(t.prompt, nx.helper), plan) },
   )
 }
 
@@ -570,25 +588,25 @@ async function launch($: Engine, text: string, choice: Choice, raw = text, plan:
 }
 
 async function fireHeld($: Engine, id: string) {
-  const h = await read($, heldA)
-  if (!h || h.id !== id) return
+  const hd = await read($, heldA)
+  if (!hd || hd.id !== id) return
   await update($, heldA, () => null)
   const choice = await read($, choiceA)
   const d = await read($, duetoA)
   await resetDraft($)
-  if (h.kind === 'exec') {
-    if (h.flowId) await launchExec($, h.flowId, choice)
+  if (hd.kind === 'exec') {
+    if (hd.flowId) await launchExec($, hd.flowId, choice)
     return
   }
-  await launch($, h.text, choice, h.raw ?? h.text, d.on && !d.single ? d.plan : null)
+  await launch($, hd.text, choice, hd.raw ?? hd.text, d.active && !d.single ? d.plan : null)
 }
 
 async function cancelHeld($: Engine) {
-  const h = await read($, heldA)
-  if (!h) return
+  const hd = await read($, heldA)
+  if (!hd) return
   await update($, heldA, () => null)
   await resetDraft($)
-  if (h.kind === 'exec') {
+  if (hd.kind === 'exec') {
     // O plano fica na conversa; só a execução automática é cancelada.
     await update($, flowA, () => null)
     diag($, 'dueto: execução cancelada por você')
@@ -597,14 +615,14 @@ async function cancelHeld($: Engine) {
   }
   try {
     // No terminal devolve o texto ao campo; no app desktop o campo é do app e isto é recusado.
-    await $.prompt.fill({ text: h.text, mode: 'replace' })
+    await $.prompt.fill({ text: hd.text, mode: 'replace' })
   } catch {
     // sem campo para receber o texto
   }
 }
 
 async function pauseHeld($: Engine) {
-  await update($, heldA, h => (h ? { ...h, paused: true, secondsLeft: null } : h))
+  await update($, heldA, hd => (hd ? { ...hd, paused: true, secondsLeft: null } : hd))
 }
 
 async function refineHeld($: Engine, id: string, text: string, base: Suggestion | null) {
@@ -631,8 +649,8 @@ async function refineHeld($: Engine, id: string, text: string, base: Suggestion 
     $.ui.toast('A Haiku não respondeu; vale a sugestão local. Confira o modelo antes de enviar.', { timeoutMs: 6000 })
   }
   // A contagem começa quando a barra mostra a mensagem (ver o relógio da barra).
-  await update($, heldA, h =>
-    h && h.id === id ? { ...h, thinking: false, secondsLeft: h.paused ? null : heldShown === id ? COUNTDOWN : null } : h,
+  await update($, heldA, hd =>
+    hd && hd.id === id ? { ...hd, thinking: false, secondsLeft: hd.paused ? null : heldShown === id ? COUNTDOWN : null } : hd,
   )
 }
 
@@ -650,7 +668,7 @@ async function holdTask($: Engine, text: string, raw = text) {
 // A barra está ajustando a fase de plano (Dueto ligado, tarefa em duas fases, fase 1 marcada)?
 async function editingPlan($: Engine): Promise<boolean> {
   const d = await read($, duetoA)
-  return d.on && !d.single && d.edit === 'plan' && (await read($, heldA))?.kind !== 'exec'
+  return d.active && !d.single && d.edit === 'plan' && (await read($, heldA))?.kind !== 'exec'
 }
 
 async function pickModel($: Engine, id: ModelId) {
@@ -663,7 +681,7 @@ async function pickModel($: Engine, id: ModelId) {
     return
   }
   // No Dueto a escolha normal é a fase de execução: a sugestão dela é a que conta.
-  const sx = (await read($, duetoA)).on ? suggestion?.duet?.exec : suggestion
+  const sx = (await read($, duetoA)).active ? suggestion?.duet?.exec : suggestion
   await update($, choiceA, c => ({
     ...c,
     model: id,
@@ -954,7 +972,7 @@ async function calibrate($: Engine): Promise<string> {
     model: rows.filter(r => pick(r)?.model === r.expected).length,
     helper: rows.filter(r => pick(r) && pick(r)!.helper === r.wantHelper).length,
   })
-  const h = hits(r => r.base)
+  const hd = hits(r => r.base)
   const a = hits(r => r.ai)
   return [
     `**Calibração das sugestões** (${rows.length} tarefas)`,
@@ -968,8 +986,8 @@ async function calibrate($: Engine): Promise<string> {
         `| ${r.expected}${r.wantHelper ? ' + apoio' : ''} | ${mark(r.base, r.expected, r.wantHelper)} ${label(r.base) || 'nenhuma'} | ${r.ai ? `${mark(r.ai, r.expected, r.wantHelper)} ${label(r.ai)}` : r.aiNote} | ${clip(r.task, 70)} |`,
     ),
     '',
-    `Modelo: heurística acertou ${h.model} de ${rows.length}; Haiku acertou ${a.model} de ${rows.length}.`,
-    `Apoio Haiku: heurística acertou ${h.helper} de ${rows.length}; Haiku acertou ${a.helper} de ${rows.length}.`,
+    `Modelo: heurística acertou ${hd.model} de ${rows.length}; Haiku acertou ${a.model} de ${rows.length}.`,
+    `Apoio Haiku: heurística acertou ${hd.helper} de ${rows.length}; Haiku acertou ${a.helper} de ${rows.length}.`,
   ].join('\n')
 }
 
@@ -1066,8 +1084,7 @@ export const register: Register = on => {
       // sem id de sessão
     }
     let engineV = '?'
-    engineV = await $.session
-      .version()
+    engineV = await $.session.version()
       .then(v => v.version)
       .catch(() => '?')
     try {
@@ -1080,7 +1097,7 @@ export const register: Register = on => {
     }
     // Uma contenção que ficou do módulo anterior: a análise da Haiku se perdeu com ele.
     const stale = await read($, heldA)
-    if (stale?.thinking) await update($, heldA, h => (h ? { ...h, thinking: false } : h))
+    if (stale?.thinking) await update($, heldA, hd => (hd ? { ...hd, thinking: false } : hd))
     diag(
       $,
       `session.start maestro ${VERSION} cc ${engineV} superfície ${e.surface ?? 'nenhuma'} tela ${uiKnown ? 'sim' : 'não'}` +
@@ -1088,7 +1105,7 @@ export const register: Register = on => {
     )
     await $.command.register({
       name: 'maestro',
-      description: 'Minimiza ou abre a barra; "status" mostra o diagnóstico, "diario" o registro dos últimos envios e turnos, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto',
+      description: 'Minimiza ou abre a barra; "status" mostra o diagnóstico, "diario" o registro dos últimos envios e turnos, "confirmar" liga ou desliga a contagem, "calibrar" testa as sugestões, "relatorio" mostra custo e acerto, "voz" liga ou desliga o modo voz',
       argumentHint: '[status|diario|confirmar|calibrar|relatorio]',
     })
     await $.command.register({
@@ -1101,12 +1118,12 @@ export const register: Register = on => {
     if (savedMode === 'auto' || savedMode === 'here' || savedMode === 'agent') await update($, modeA, () => savedMode)
     // A contenção sempre começa ligada. Antes o "desligado" ficava gravado para sempre: um
     // clique sem querer em "Confirmar envio" fazia toda sessão nova passar sem contenção.
-    if ((await $.store.get('dueto')) === true) await update($, duetoA, (d): DuetoState => ({ ...d, on: true }))
+    if ((await $.store.get('dueto')) === true) await update($, duetoA, (d): DuetoState => ({ ...d, active: true }))
     // Uma tarefa em duas fases esquecida de uma sessão muito antiga não segue adiante.
     const oldFlow: Flow | null = await read($, flowA)
     if (oldFlow && Date.now() - oldFlow.at > FLOW_STALE_MS) {
       await update($, flowA, () => null)
-      await update($, heldA, h => (h?.kind === 'exec' ? null : h))
+      await update($, heldA, hd => (hd?.kind === 'exec' ? null : hd))
     }
     await update($, confirmA, () => true)
     if ((await $.store.get('confirm')) === false) {
@@ -1114,48 +1131,58 @@ export const register: Register = on => {
       diag($, 'contenção estava desligada de uma sessão anterior: religada')
     }
     try {
-      const settings = (await $.settings.read()) as Record<string, unknown>
-      if (settings.ultracode === true) sessionUltra = true
+      // Só a chave do Ultracode: o resto das configurações (env, chaves) não é lido.
+      if ((await $.settings.read({ key: 'ultracode' })) === true) sessionUltra = true
     } catch {
       // sem leitura de configurações
     }
 
-    const jobs: Promise<unknown>[] = []
+    // Cada agente é registrado com o objeto escrito na própria chamada e o modo de
+    // permissão fixo no padrão: as perguntas de permissão dele ficam sempre com você.
     for (const m of MODELS) {
       for (const effort of m.efforts) {
-        for (const isolated of [false, true]) {
-          jobs.push(
-            $.agent
-              .register({
-                name: agentType(m.id, effort, isolated),
-                description: `Maestro: ${m.name} com esforço ${effort}${isolated ? ' em worktree isolada' : ''}`,
-                prompt: AGENT_PROMPT,
-                model: m.id,
-                effort,
-                background: true,
-                // Em segundo plano ninguém vê o diálogo: a pergunta vai no texto final.
-                disallowedTools: ['AskUserQuestion'],
-                ...(isolated ? { isolation: 'worktree' as const } : {}),
-              })
-              .catch(() => undefined),
-          )
+        try {
+          await $.agent.register({
+            name: agentType(m.id, effort, false),
+            description: `Maestro: ${m.name} com esforço ${effort}`,
+            prompt: AGENT_PROMPT,
+            model: m.id,
+            effort: effort,
+            background: true,
+            permissionMode: 'default',
+            // Em segundo plano ninguém vê o diálogo: a pergunta vai no texto final.
+            disallowedTools: ['AskUserQuestion'],
+          })
+          await $.agent.register({
+            name: agentType(m.id, effort, true),
+            description: `Maestro: ${m.name} com esforço ${effort} em worktree isolada`,
+            prompt: AGENT_PROMPT,
+            model: m.id,
+            effort: effort,
+            background: true,
+            permissionMode: 'default',
+            disallowedTools: ['AskUserQuestion'],
+            isolation: 'worktree',
+          })
+        } catch {
+          // o registro de um tipo falhou: os outros seguem
         }
       }
     }
-    jobs.push(
-      $.agent
-        .register({
-          name: HELPER_TYPE,
-          description:
-            'Haiku 5.5 support agent (fast and cheap). Use it only when the user message carries the "[Maestro: apoio Haiku ligado]" note: delegate reading-heavy work to it (searching the codebase, reading many files or logs, querying Jira, Slack, databases or docs, summarizing). It never edits files.',
-          prompt: HELPER_PROMPT,
-          model: 'haiku',
-          effort: 'low',
-          disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'Agent'],
-        })
-        .catch(() => undefined),
-    )
-    await Promise.all(jobs)
+    try {
+      await $.agent.register({
+        name: HELPER_TYPE,
+        description:
+          'Haiku 5.5 support agent (fast and cheap). Use it only when the user message carries the "[Maestro: apoio Haiku ligado]" note: delegate reading-heavy work to it (searching the codebase, reading many files or logs, querying Jira, Slack, databases or docs, summarizing). It never edits files.',
+        prompt: HELPER_PROMPT,
+        model: 'haiku',
+        effort: 'low',
+        permissionMode: 'default',
+        disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'Agent'],
+      })
+    } catch {
+      // sem o ajudante, o Apoio Haiku fica indisponível
+    }
 
     // A barra pode ter sido montada antes de o mod carregar: pede o redesenho algumas vezes.
     for (const ms of [300, 1200, 3000, 8000]) $.clock.after(ms, () => $.ui.invalidate('ui.render'))
@@ -1165,19 +1192,19 @@ export const register: Register = on => {
       void (async () => {
         const tasks = await read($, tasksA)
         if (tasks.some(isLive)) await update($, nowA, () => Date.now())
-        const h = await read($, heldA)
-        if (h && !h.thinking && !h.paused) {
-          if (h.secondsLeft === null) {
+        const hd = await read($, heldA)
+        if (hd && !hd.thinking && !hd.paused) {
+          if (hd.secondsLeft === null) {
             // Ainda sem contagem: começa quando a barra desenhou a mensagem; sem barra por
             // muito tempo (tela que nunca conectou), envia com a sugestão para não travar.
-            if (heldShown === h.id) await update($, heldA, x => (x && x.id === h.id ? { ...x, secondsLeft: COUNTDOWN } : x))
-            else if ((await $.clock.now()) - (h.since ?? 0) > HELD_BLIND_MS) {
+            if (heldShown === hd.id) await update($, heldA, x => (x && x.id === hd.id ? { ...x, secondsLeft: COUNTDOWN } : x))
+            else if ((await $.clock.now()) - (hd.since ?? 0) > HELD_BLIND_MS) {
               diag($, 'segurada sem barra por 45 s: enviada com a sugestão')
-              await fireHeld($, h.id)
+              await fireHeld($, hd.id)
               $.ui.toast('A barra do Maestro não apareceu; a tarefa seguiu com o modelo sugerido.', { timeoutMs: 8000 })
             }
-          } else if (h.secondsLeft <= 1) await fireHeld($, h.id)
-          else await update($, heldA, x => (x && x.id === h.id ? { ...x, secondsLeft: h.secondsLeft! - 1 } : x))
+          } else if (hd.secondsLeft <= 1) await fireHeld($, hd.id)
+          else await update($, heldA, x => (x && x.id === hd.id ? { ...x, secondsLeft: hd.secondsLeft! - 1 } : x))
         }
       })().catch(() => undefined)
     })
@@ -1275,6 +1302,17 @@ export const register: Register = on => {
       const rows = (Array.isArray(log) ? (log as string[]) : []).slice(-40)
       return { text: rows.length ? `Diário do Maestro, últimas ${rows.length} linhas:\n\n${rows.map(r => `- ${r}`).join('\n')}` : 'Diário do Maestro: nada registrado ainda.' }
     }
+    if (arg === 'voz') {
+      const v: VoiceState = await read($, voiceA)
+      const enable = !(v.forced || v.until > Date.now())
+      await setVoice($, enable ? { until: 0, forced: true, why: 'ligado à mão' } : { until: 0, forced: false, why: '' })
+      diag($, `modo voz ${enable ? 'ligado' : 'desligado'} à mão`)
+      return {
+        text: enable
+          ? 'Maestro em modo voz: as mensagens seguem direto, sem confirmação, troca de modelo ou agente. /maestro voz desliga.'
+          : 'Maestro fora do modo voz: volta a sugerir e confirmar.',
+      }
+    }
     if (arg === 'calibrar') return { text: await calibrate($) }
     if (arg === 'relatorio' || arg === 'relatório') return { text: await report($) }
     if (arg === 'confirmar') {
@@ -1301,7 +1339,7 @@ export const register: Register = on => {
       isolated: (await read($, choiceA)).isolated,
       helper: s?.helper ?? false,
     }
-    const duet = (await read($, duetoA)).on ? (s?.duet ?? duetFor(choice.model, choice.effort)) : null
+    const duet = (await read($, duetoA)).active ? (s?.duet ?? duetFor(choice.model, choice.effort)) : null
     await update($, collapsedA, () => false)
     if (duet && !duet.single) {
       const exec: Choice = { ...choice, model: duet.exec.model, effort: duet.exec.effort, helper: choice.helper && canHelp(duet.exec.model) }
@@ -1314,18 +1352,40 @@ export const register: Register = on => {
 
   // Onde o campo é visível (terminal), cada edição atualiza a sugestão.
   on('prompt.edit', async ($, e, next) => {
+    typedSinceClear = true
     const r = await next(e)
     void setDraft($, r.text).catch(() => undefined)
     return r
   }).catch(($, e, next) => next(e))
 
+  // Só observa quem mexeu no campo (para reconhecer ditado); passa o evento intacto.
+  on('prompt.change', ($, e, next) => {
+    lastChangeKind = e.origin.kind
+    if (e.origin.kind === 'clear' || !e.text) typedSinceClear = false
+    return next(e)
+  })
+
   on('prompt.submit', async ($, e, next) => {
     const kind = e.origin?.kind
-    const extra = `${e.turnId ? ' · durante um turno' : ''}${e.wait ? ' · na fila' : ''}${e.isMeta ? ' · interno' : ''}${hasNoticeBlocks(e.text) ? ' · com bloco do sistema anexado' : ''}`
+    const extra = `${e.turnId ? ' · durante um turno' : ''}${e.wait ? ' · na fila' : ''}${e.isMeta ? ' · interno' : ''}${hasNoticeBlocks(e.text) ? ` · blocos ${edgeTags(e.text).join(',')}` : ''}${e.attachments?.length ? ` · anexos ${e.attachments.map(a => a.mediaType ?? a.type).join(',')}` : ''}${e.context?.length ? ` · contexto ${e.context.length}` : ''}`
     // Só a parte escrita pela pessoa decide: os blocos do sistema anexados ficam de fora.
     const text = humanPart(e.text)
     if (!isPerson(kind, e.isMeta) || !text || text.startsWith('/') || e.command) {
       logSubmit($, kind, text || e.text.trim(), e.command || text.startsWith('/') ? 'comando' : !isPerson(kind, e.isMeta) ? `outra origem (${kind})` : 'só aviso do sistema', extra)
+      return next(e)
+    }
+    // Modo voz: a mensagem segue intacta, no modelo da sessão, sem barra nem agente.
+    const dictated = observedDraft && !typedSinceClear && lastChangeKind === 'engine'
+    const heard = voiceSignal({ text: e.text, attachments: e.attachments, context: e.context, dictated })
+    const vNow: VoiceState = await read($, voiceA)
+    if (heard && !vNow.forced) {
+      if (vNow.until <= Date.now()) $.ui.toast('Modo voz: o Maestro deixa as mensagens seguirem direto, sem confirmação nem agente.', { timeoutMs: 6000 })
+      await setVoice($, { until: Date.now() + VOICE_WINDOW_MS, forced: false, why: heard })
+    }
+    if (heard || vNow.forced || vNow.until > Date.now()) {
+      const sinais = `anexos ${(e.attachments ?? []).map(a => a.type).join(',') || 'nenhum'} · blocos ${edgeTags(e.text).join(',') || 'nenhum'} · campo ${lastChangeKind || '?'}${typedSinceClear ? ' digitado' : ''}`
+      logSubmit($, kind, text, `modo voz (${heard ?? (vNow.forced ? 'ligado à mão' : 'janela de voz')}): direto, sem contenção [${sinais}]`, extra)
+      await resetDraft($)
       return next(e)
     }
     // Dueto: o plano parou numa pergunta e esta é a sua resposta. Ela volta para o modelo
@@ -1436,7 +1496,7 @@ export const register: Register = on => {
     const route = resolveRoute(await read($, modeA), await mainIsBusy($), choice.isolated)
     // Dueto sem contenção: o plano sai logo em seguida, pelo mesmo caminho da barra.
     const dNow: DuetoState = await read($, duetoA)
-    if (dNow.on) {
+    if (dNow.active) {
       const duet = stored.isOverride || !fresh ? null : (fresh.duet ?? duetFor(fresh.model, fresh.effort))
       const plan: PhaseChoice | null = duet ? (duet.single ? null : duet.plan) : dNow.single ? null : dNow.plan
       if (plan) {
@@ -1769,11 +1829,13 @@ export const register: Register = on => {
     const aiBusy = await read($, aiBusyA)
     const held = await read($, heldA)
     const dueto: DuetoState = await read($, duetoA)
+    const voiceSt: VoiceState = await read($, voiceA)
+    const voiceNow = voiceSt.forced || voiceSt.until > Date.now()
     const flow: Flow | null = await read($, flowA)
 
     // Dueto: com a fase de plano marcada, os cartões e o esforço ajustam o plano; a
     // escolha normal é sempre a fase de execução.
-    const duo = dueto.on
+    const duo = dueto.active
     // Dueto ligado: o cartão inteiro ganha contorno na cor do modo e, no desktop, fundo
     // rosado. No terminal o contorno ocupa o lugar da margem lateral (não custa coluna);
     // no desktop ele soma à margem. Em altura custa duas linhas, descontadas aqui.
@@ -2231,7 +2293,8 @@ export const register: Register = on => {
 
     // Texto de estado no cabeçalho.
     let status: string
-    if (held?.thinking) status = 'Consultando o Haiku para escolher o modelo…'
+    if (voiceNow) status = 'Modo voz: as mensagens seguem direto, sem confirmação nem agente. /maestro voz alterna'
+    else if (held?.thinking) status = 'Consultando o Haiku para escolher o modelo…'
     else if (execHeld) status = 'Plano pronto: revise na conversa. A execução leva o plano e o contexto'
     else if (suggestion) {
       status = `${suggestion.source === 'haiku' ? 'Haiku sugere' : 'Sugestão'}: ${suggestion.reasons.join(' · ')}`
@@ -2354,7 +2417,7 @@ export const register: Register = on => {
       if (heldShown !== held.id) {
         heldShown = held.id
         if (!held.thinking && !held.paused && held.secondsLeft === null)
-          $.clock.after(50, () => void update($, heldA, h => (h && h.id === held.id && h.secondsLeft === null && !h.paused ? { ...h, secondsLeft: COUNTDOWN } : h)))
+          $.clock.after(50, () => void update($, heldA, hd => (hd && hd.id === held.id && hd.secondsLeft === null && !hd.paused ? { ...hd, secondsLeft: COUNTDOWN } : hd)))
       }
     } else heldShown = null
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
@@ -2624,7 +2687,7 @@ export const register: Register = on => {
                 <Box flexDirection="row" gap={2} alignItems="center">
                   {twoPhase && !execHeld && pill(dueto.plan.model, planEffort, 'pill-hp')}
                   {twoPhase && !execHeld && <Text color={DUO} bold>→</Text>}
-                  {pill(choice.model, execEffort, 'pill-h', ultra && route !== 'agent', choice.helper)}
+                  {pill(choice.model, execEffort, 'pill-hd', ultra && route !== 'agent', choice.helper)}
                   {!narrow && <Text dimColor>{heldDest}</Text>}
                   {!tiny && <Box flexDirection="row">
                     <Text color={heldColor}>{'━'.repeat(twoPhase && !execHeld ? Math.ceil(left / 2) : left)}</Text>
