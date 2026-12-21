@@ -43,13 +43,13 @@ Where the message field is visible to the mod, the suggestion also appears while
 
 ### Models and effort
 
-Each model is a card with its color, cost and fit for the task. In the desktop app the whole card is clickable and highlights on hover (after one click, the arrow keys and Enter also work). In the terminal, the name on the card is the button. All four models (Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2) accept the five effort levels: low, medium, high, xhigh and max. In automatic suggestions, and when you click a card, Opus and Fable start at medium, where these models already perform best; high, xhigh, max and Ultracode only when you choose the effort yourself.
+Each model is a card with its color, cost and fit for the task. In the desktop app the whole card is clickable and highlights on hover (after one click, the arrow keys and Enter also work). In the terminal, the name on the card is the button. All four models (Haiku 5.5, Sonnet 5.6, Opus 5.6 and Fable 5.2) accept the five effort levels: low, medium, high, xhigh and max. In automatic suggestions, and when you click a card, Opus and Fable start at medium, where these models already perform best; high, xhigh, max and Ultracode only when you choose the effort yourself.
 
 **Ultracode** turns on orchestrated workflows for the task and combines with any effort level, as in Claude Code itself ("Effort stays"): Fable at high with Ultracode runs at high, with workflows on. The button sits next to the levels and shows ✓ when on; changing the level does not turn it off. Under the hood, Ultracode is a session switch that only `/effort` changes; Maestro turns it on or off before each task in the conversation, only when the state needs to change, and those lines do not show in the conversation. Parallel agents (including Worktree) do not use workflows: there the task runs without Ultracode, at the chosen effort, and a notice says so. If Ultracode is not available (it needs "dynamic workflows" on in /config and a session model that accepts it), the task runs without it, at the chosen effort, and a notice explains why.
 
 ### Haiku Support
 
-The **Apoio Haiku** button, on the right of the effort row, appears when the model is Sonnet, Opus or Fable. When on, the task runs as a pair: the chosen model reasons, decides and edits, and delegates the bulk reading to a Haiku 5.5 helper (scanning the code, reading many files or logs, querying Jira, Slack, a database or documentation, summarizing). Haiku 5.5 costs US$ 0.10 per million input tokens, against US$ 4 for Opus 5.5, and most of a task's tokens are reading.
+The **Apoio Haiku** button, on the right of the effort row, appears when the model is Sonnet, Opus or Fable. When on, the task runs as a pair: the chosen model reasons, decides and edits, and delegates the bulk reading to a Haiku 5.5 helper (scanning the code, reading many files or logs, querying Jira, Slack, a database or documentation, summarizing). Haiku 5.5 costs US$ 0.10 per million input tokens, against US$ 4 for Opus 5.6, and most of a task's tokens are reading.
 
 - The suggestion already decides whether to turn support on: the heuristic looks for signs of heavy reading (logs, tickets, "all the", several services, investigate, review) and Haiku weighs in along with the model. A focused task goes without support; a pure lookup goes entirely to Haiku.
 - The helper is the `azape-maestro:apoio` agent: Haiku 5.5, low effort, no permission to edit files. The task carries a note asking the model to delegate; in the conversation, the message shows without the note.
@@ -77,7 +77,7 @@ In the list, each phase shows as its own task ("Plano · ..." and "Execução ·
 
 Each finished task gets a one-line summary written by Haiku, shown in the list, in the details and in the agent-finished notice. The details show the cost estimated from API prices (in `hooks/models.ts`); the full list shows the cost of each finished task. `/maestro relatorio` groups the last 300 tasks by model, with and without support: how many, how many finished, average time, average cost and the savings from support. Subscriptions bill differently; use the numbers to compare models with each other.
 
-The footer says in words what is happening, for example "Respondendo com Opus 5.5, esforço high" (answering with Opus 5.5, effort high) and, afterwards, "Última resposta com Opus 5.5, esforço high" (last answer with ...).
+The footer says in words what is happening, for example "Respondendo com Opus 5.6, esforço high" (answering with Opus 5.6, effort high) and, afterwards, "Última resposta com Opus 5.6, esforço high" (last answer with ...).
 
 ### Where it runs
 
@@ -101,6 +101,7 @@ When a parallel agent needs a decision from you, it ends with "Pergunta para voc
 - **▾ Minimizar** (minimize) or `/maestro`: hides and shows the band (minimized, it becomes one row with the "▴ Abrir" button).
 - `/maestro status`: diagnostics (surface, band size, whether the message field is observable, latest messages).
 - `/maestro diario`: the last 40 lines of the diagnostic log (see [Data and privacy](#data-and-privacy)). It helps explain why a message went through without a hold or ran on another model.
+- `/maestro voz`: turns voice mode on or off by hand (see [Voice mode](#voice-mode)).
 - `/maestro calibrar`: runs the reference tasks in `hooks/calibration.ts`, from trivial to very hard, through the heuristic and through Haiku, and shows the expected model and support against the suggested ones.
 - `/maestro relatorio`: cost, time and completion of finished tasks, per model, with and without support.
 - `/maestro-run <task>`: dispatches an agent directly, without the hold.
@@ -115,16 +116,56 @@ When a parallel agent needs a decision from you, it ends with "Pergunta para voc
 
 ## What the mod does inside Claude Code
 
-Everything Maestro does goes through Claude Code's own mod interface, in your session, with your permissions. In detail:
+Everything Maestro does goes through Claude Code's own mod interface, in your session, with your permissions. Each part below answers one question the plugin directory asks about mods.
 
-- **Holds and re-sends your message.** When you send a task, Maestro holds it (`prompt.submit` hook) and, after the countdown or when you press Enviar, sends the same text back as your message. With Haiku Support on, it appends one paragraph asking the model to delegate bulk reading to the `azape-maestro:apoio` helper; the conversation shows your message without that paragraph.
-- **In Dueto mode, sends the second phase.** In the plan phase, your message carries one paragraph asking for investigation only and a complete plan. When the plan is done and you confirm (or the countdown ends), Maestro sends, as your message, "Execução do plano: <your task>", with a paragraph asking for the plan above to be executed and, if any, your note. In a parallel agent, the execution agent receives the task and the plan text written by the planning agent. The conversation shows these messages without Maestro's paragraphs.
-- **Changes model and effort for one turn.** The `turn.step` hook sets the model and effort you picked on the requests of that turn only. The session's default does not change.
-- **Runs one slash command.** Before a task in the conversation, and only when the Ultracode state must change, Maestro runs `/effort ultracode` or `/effort ultracode off`. It runs no other command.
-- **Dispatches parallel agents.** For a parallel task it starts a background agent of type `azape-maestro:<model>-<effort>[-wt]` with your task text and a fixed set of instructions (work in the repository, follow CLAUDE.md and AGENTS.md, do not commit, push or run destructive commands unless the task asks, finish with a short report, and end with "Pergunta para você:" when a decision is yours). The Haiku helper gets the request the main model writes for it, plus fixed instructions to only read and never change files.
-- **Calls two tools, only when you press a button.** `SendMessage` delivers what you type in "Responder ao agente" or "Falar com o agente" to that agent. `TaskStop` stops an agent when you press Parar. Maestro calls no tool on its own.
-- **Hides its agent types from the main model.** The `agent.offer` hook keeps the `azape-maestro:*` types out of the main model's list, except the Haiku helper, so the model does not start Maestro's agents by itself.
-- **Reads.** The messages of the agents it dispatched (to show their activity and output), Claude Code's `ultracode` setting, and the session's surfaces (to know whether there is a screen to hold a message on). It reads no files and no environment variables.
+### What it gives the agents it starts
+
+- **Parallel task agents** (`azape-maestro:<model>-<effort>`, and `-wt` for an isolated worktree): your task text, as you sent it, plus fixed instructions in English (work in the repository, follow CLAUDE.md and AGENTS.md, do not commit, push or run destructive commands unless the task asks, finish with a short report, and end with "Pergunta para você:" when a decision is yours). In Dueto mode the execution agent also gets the plan text the planning agent wrote. Nothing else from the conversation goes to them.
+- **The Haiku helper** (`azape-maestro:apoio`): only the request the main model writes for it, plus fixed instructions to read and never change files.
+- **Permission mode.** Every agent is registered with `permissionMode: 'default'`, written as fixed text, with no hooks and no MCP server of its own. Their permission prompts reach you as any agent's do; Maestro never answers one.
+
+### What it puts in the prompts it submits
+
+Maestro submits a prompt only when it re-sends a task you sent and it held, as your message (`$.prompt.submit` with `asUser`):
+
+- The text you typed, unchanged.
+- With Haiku Support on, one fixed paragraph asking the model to delegate bulk reading to the `azape-maestro:apoio` helper.
+- In Dueto mode: in the plan phase, one fixed paragraph asking for investigation only and a complete plan; in the execution phase, "Execução do plano: <your task>", one fixed paragraph asking for the plan above to be executed and, if you wrote one, your note.
+
+The conversation shows your message without Maestro's paragraphs. Nothing read from files, settings or other sessions goes into these prompts.
+
+### Which commands it runs, and when
+
+One: `/effort ultracode` or `/effort ultracode off`, only right before a task in the conversation, and only when the Ultracode state you picked differs from the session's. It runs no other command.
+
+### Which tools it calls itself, and when
+
+Two, and only when you press a button in the band. `SendMessage` delivers what you type in "Responder ao agente" or "Falar com o agente" to that agent. `TaskStop` stops an agent when you press Parar. Maestro calls no tool on its own.
+
+### What it sends, and where
+
+- **To Haiku, through your own Claude session:** the text of the task you sent (up to about 10,000 characters), to suggest a model and effort; the request and result of each finished task, to write its one-line summary; and, with `/maestro calibrar`, the sample tasks in `hooks/calibration.ts`. These go as `$.model.complete` calls under your account, like any other message to Claude.
+- **To the agents it starts:** what the first section lists.
+- **Nowhere else.** The mod makes no network call, has no server and no telemetry.
+
+### What its hooks see and change
+
+- `prompt.submit`: holds a task you sent so you can confirm it, and re-sends it as above. Short replies, slash commands, messages from other sources and voice-mode messages pass through unchanged.
+- `turn.step`: sets the model and effort you picked on the requests of that turn only. The session's default does not change.
+- `agent.offer`: keeps the `azape-maestro:*` agent types out of the main model's list, except the Haiku helper, so the model does not start Maestro's agents by itself. It changes nothing else.
+- `agent.spawn` and `tool.call`: only observe, to show each agent's activity in the band; each returns `next(e)` with the event unchanged and never answers a permission.
+- `prompt.edit` and `prompt.change`: only observe the message box, to show a suggestion while you type and to recognize dictation; both pass the event on unchanged.
+- `command.run`: answers Maestro's own commands, `/maestro` and `/maestro-run`, and no other.
+- `ui.render`: draws the band above the message box, the task cards, and Maestro's own command output. It never draws or answers a permission prompt or an AskUserQuestion.
+- `session.start`, `turn.start`, `turn.complete`, `ui.message`: keep the task list, the cost and the diagnostic log.
+
+### What it reads
+
+The messages of the agents it dispatched (to show their activity and output), one key of Claude Code's settings (`ultracode`, read by key, so the rest of your settings, including `env`, is never read), the session's surfaces (to know whether there is a screen to hold a message on), and the box where you type. It reads no files, no environment variables and no credentials.
+
+### Voice mode
+
+When a message arrives spoken (an audio attachment, a voice or dictation block on the message, a voice note in the app's context, or, in the terminal, a box filled by dictation without a key typed), Maestro gets out of the way for ten minutes, renewed with each spoken message: no hold, no model change, no Dueto and no parallel agent, so the conversation flows and nothing is read aloud twice. The band says so. `/maestro voz` turns this on or off by hand.
 
 ## Data and privacy
 
