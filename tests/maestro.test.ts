@@ -1,15 +1,17 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 import { CALIBRATION } from '../hooks/calibration'
 import { duetFor, parseAi, recommend } from '../hooks/recommend'
 import { mergeYours, pulseFor, questionIn, questionView, readActivity, wrapLines } from '../hooks/activity'
-import { humanPart } from '../hooks/util'
+import { edgeTags, humanPart, voiceSignal } from '../hooks/util'
 import { execAgentPrompt } from '../hooks/duet'
 
 const BAND = (maxRows = 30) => ({
   component: 'AbovePrompt' as const,
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows,
     bodyColumns: 120,
@@ -25,11 +27,11 @@ const REFACTOR = 'refatorar a arquitetura do módulo de pagamentos, tem uma race
 const USAGE = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
 
 // Tudo o que o motor responderia abaixo do mod, para a sessão poder iniciar.
-function engine(on: Parameters<Parameters<typeof test>[1]>[1]) {
+function engine(on: Parameters<TestBody>[1]) {
   mock.store(on)
   on('session.start', ($, e) => ({ cwd: e.cwd }))
-  on('command.register', () => ({ value: 'ok' }))
-  on('agent.register', () => ({ value: 'ok' }))
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('agent.register', ($, e) => ({ value: { agent: e.name } }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
   on('agent.list', () => ({ value: [] }))
   on('settings.read', ($, e, next) => {
@@ -67,7 +69,7 @@ async function selected(ui: Ui): Promise<string | undefined> {
   return undefined
 }
 
-const startSession = ($: Parameters<Parameters<typeof test>[1]>[0]) =>
+const startSession = ($: Parameters<TestBody>[0]) =>
   $.session.start({ cwd: '/tmp', surface: 'desktop', isInteractive: true })
 
 test('heurística: consulta, mecânico, dia a dia e difícil caem nas faixas certas', async () => {
@@ -512,7 +514,7 @@ test('/maestro calibrar mostra a tabela com heurística e Haiku', async ($, on) 
     }
   })
   await startSession($)
-  const r = await $.command.run({ command: 'maestro', args: 'calibrar' })
+  const r = await $.command.run({ command: 'maestro', args: 'calibrar' } as never)
   expect(r.text).toMatch(/Calibração das sugestões/)
   expect(r.text).toMatch(/\| opus \+ apoio \| ✓ opus · medium \+ apoio \| ✓ opus · medium \+ apoio \|/)
   expect(r.text).toMatch(/\| opus \| ✓ opus · medium \| ✓ opus · medium \|/)
@@ -698,7 +700,7 @@ test('Apoio Haiku: a sugestão liga, a nota vai ao modelo e some da conversa, o 
   expect(models[0]).toBe('opus')
 
   // o modelo chama o ajudante: ele aparece dentro da tarefa
-  await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'azape-maestro:apoio' })
+  await $.agent.spawn({ prompt: 'leia os logs do consumer', description: 'ler logs do consumer', subagentType: 'azape-maestro:apoio' } as never)
   const pillAlt = async () => (await ui.findAll({ type: 'Svg' })).map(s => String(s.props.alt))
   expect((await pillAlt()).some(a => /Opus 5\.5, esforço medium, com apoio Haiku/.test(a))).toBe(true)
   expect(await ui.find({ type: 'Text', text: /Haiku: ler logs do consumer/ })).toBeDefined()
@@ -872,7 +874,7 @@ test('contenção nas versões novas: rascunho visto, origem não atestada e ane
   const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
 
   // o campo de mensagem foi lido enquanto a pessoa digitava: mesmo assim, segura
-  await $.prompt.edit({ text: REFACTOR, cursor: REFACTOR.length } as never).catch(() => undefined)
+  await ($.prompt as unknown as { edit?: (a: unknown) => Promise<unknown> }).edit?.({ text: REFACTOR, cursor: REFACTOR.length })?.catch(() => undefined)
   const r1 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
   expect(r1.drop).toMatch(/Maestro/)
   await ui.press({ key: 'cancel' })
@@ -1003,8 +1005,8 @@ test('app sem tela ao abrir: depois de ver a tela uma vez, a primeira mensagem d
   mock.store(on, { uiSeen: { tela: true } })
   const clock = mock.clock(on)
   on('session.start', ($, e) => ({ cwd: e.cwd }))
-  on('command.register', () => ({ value: 'ok' }))
-  on('agent.register', () => ({ value: 'ok' }))
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('agent.register', ($, e) => ({ value: { agent: e.name } }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
   on('agent.list', () => ({ value: [] }))
   on('settings.read', ($, e, next) => {
@@ -1113,7 +1115,7 @@ test('Dueto: regra local das duas fases e as fases vindas da Haiku', async () =>
 })
 
 // O que o motor responde num fluxo de duas fases na conversa.
-function duetEngine(on: Parameters<Parameters<typeof test>[1]>[1]) {
+function duetEngine(on: Parameters<TestBody>[1]) {
   engine(on)
   const clock = mock.clock(on)
   on('ui.toast', () => ({ value: undefined }))
@@ -1346,4 +1348,43 @@ test('respiro entre as linhas no desktop: linhas de botões vizinhas nunca encos
   const term = await $.ui.mount({ plugin: 'azape-maestro', surface: 'terminal', ...BAND(30) })
   expect((await term.find({ key: 'row-mode' }))?.props.marginTop).toBe(1)
   await term.unmount()
+})
+
+test('modo voz: sinais reconhecidos e os que não são voz', async () => {
+  expect(voiceSignal({ text: REFACTOR, attachments: [{ type: 'audio', mediaType: 'audio/webm' }] })).toBe('áudio anexado')
+  expect(voiceSignal({ text: `<voice-transcript>x</voice-transcript>\n${REFACTOR}` })).toBe('bloco <voice-transcript>')
+  expect(voiceSignal({ text: REFACTOR, context: ['The user is speaking in voice mode.'] })).toBe('contexto de voz')
+  expect(voiceSignal({ text: REFACTOR, dictated: true })).toBe('ditado no campo')
+  expect(voiceSignal({ text: `<system-reminder>lembrete</system-reminder>\n${REFACTOR}`, attachments: [{ type: 'image' }] })).toBe(null)
+  expect(edgeTags(`<a>1</a> meio <b>2</b>`)).toEqual(['a', 'b'])
+})
+
+test('modo voz: a mensagem falada segue intacta, sem contenção, e a barra avisa', async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  const submitted: string[] = []
+  on('prompt.submit', ($, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  await startSession($)
+  const ui = await $.ui.mount({ plugin: 'azape-maestro', surface: 'desktop', ...BAND() })
+
+  const spoken = `<voice-transcript>ok</voice-transcript>\n${REFACTOR}`
+  const r = await $.prompt.submit({ text: spoken, origin: SDK, wait: false })
+  expect(r.drop).toBeUndefined()
+  expect(submitted).toEqual([spoken])
+  expect(await ui.find({ type: 'Text', text: /Modo voz/ })).toBeDefined()
+
+  // dentro da janela de voz, a próxima mensagem também passa direto
+  const r2 = await $.prompt.submit({ text: REFACTOR, origin: SDK, wait: false })
+  expect(r2.drop).toBeUndefined()
+
+  // /maestro voz alterna à mão: desliga, e a tarefa volta a ser segurada
+  const off = await $.command.run({ command: 'maestro', args: 'voz' } as never)
+  expect(off.text).toMatch(/fora do modo voz/)
+  const r3 = await $.prompt.submit({ text: `${REFACTOR} agora`, origin: SDK, wait: false })
+  expect(r3.drop).toMatch(/Maestro/)
+  await ui.unmount()
 })

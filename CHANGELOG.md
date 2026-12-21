@@ -2,6 +2,13 @@
 
 Mudanças de comportamento desde a 0.5.0. Ajustes só de layout e de texto ficam de fora (0.6.3, 0.6.5, 0.6.7 e 0.6.8 foram só isso).
 
+## 0.12.0
+
+- **Modo voz: o Maestro sai do caminho.** Quando a mensagem chega falada (áudio anexado, bloco de voz ou ditado na mensagem, nota de voz no contexto do app ou, no terminal, o campo preenchido por ditado sem tecla digitada), ela segue intacta, no modelo da sessão: sem contenção, sem troca de modelo, sem Dueto e sem agente paralelo. Vale por dez minutos, renovados a cada mensagem falada, e a barra avisa. Antes, a mensagem falada podia ser segurada, ganhar outro modelo ou ir para um agente, e a voz lia o resultado duas vezes (por extenso e no resumo). `/maestro voz` liga ou desliga à mão. O diário passa a registrar os sinais de cada envio (anexos, blocos e quem preencheu o campo), para acertar a detecção se algum caso escapar.
+- **Ajustes pedidos pela validação do diretório de plugins.** Os agentes do Maestro são registrados com `permissionMode: 'default'` fixo, cada um por extenso, sem montar o objeto: as perguntas de permissão deles ficam sempre com você, mesmo que a sessão esteja em outro modo. O Maestro lê só a chave `ultracode` das configurações, não o objeto inteiro (que inclui `env`). O estado do Dueto trocou o campo `on` por `active` e a tarefa trocou `then` por `execNext`, nomes que a validação lê como do sistema.
+- **README:** a seção "O que o mod faz dentro do Claude Code" foi reorganizada em perguntas (o que vai para os agentes, o que vai nas mensagens enviadas, comandos, ferramentas, o que sai e para onde, o que cada hook vê e muda, o que lê) e ganhou o modo voz.
+- Testes atualizados para a API de testes do Claude Code 2.1.353.
+
 ## 0.11.0
 
 - **Modo Dueto: um modelo planeja, outro executa.** O botão "Dueto", no cabeçalho, liga o modo em duas fases; o modo clássico continua igual e é o padrão. No Dueto a barra muda de tom ("◆◆ Maestro Dueto", em rosa) e ganha a linha "Fases", com o modelo e o esforço de cada fase. A sugestão local e a Haiku passam a indicar o par (por exemplo Opus em high planeja, Sonnet em medium executa); tarefas simples rodam direto, sem plano, e "Sem plano" / "Com plano" troca à mão.

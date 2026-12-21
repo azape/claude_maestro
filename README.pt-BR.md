@@ -97,6 +97,7 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 - **▾ Minimizar** ou `/maestro`: esconde e mostra a barra (minimizada, ela vira uma linha com o botão "▴ Abrir").
 - `/maestro status`: diagnóstico (superfície, tamanho da barra, se o campo é observável, últimos envios).
 - `/maestro diario`: as últimas 40 linhas do diário de diagnóstico (veja [Dados e privacidade](#dados-e-privacidade)). Serve para entender por que uma mensagem passou sem contenção ou rodou em outro modelo.
+- `/maestro voz`: liga ou desliga o modo voz à mão (veja [Modo voz](#modo-voz)).
 - `/maestro calibrar`: roda as tarefas de referência de `hooks/calibration.ts`, do trivial ao muito difícil, pela heurística e pela Haiku, e mostra o modelo e o apoio esperados contra os sugeridos.
 - `/maestro relatorio`: custo, tempo e conclusão das tarefas encerradas, por modelo, com e sem apoio.
 - `/maestro-run <tarefa>`: despacha um agente direto, sem passar pela contenção.
@@ -111,16 +112,56 @@ A barra mostra só a tarefa mais recente (as que estão rodando vêm primeiro; d
 
 ## O que o mod faz dentro do Claude Code
 
-Tudo o que o Maestro faz passa pela interface de mods do próprio Claude Code, na sua sessão, com as suas permissões. Em detalhe:
+Tudo o que o Maestro faz passa pela interface de mods do próprio Claude Code, na sua sessão, com as suas permissões. Cada parte abaixo responde a uma pergunta que o diretório de plugins faz sobre mods.
 
-- **Segura e reenvia a sua mensagem.** Quando você envia uma tarefa, o Maestro a segura (hook `prompt.submit`) e, depois da contagem ou quando você aperta Enviar, envia o mesmo texto de volta como mensagem sua. Com o Apoio Haiku ligado, acrescenta um parágrafo pedindo ao modelo que delegue a leitura em volume ao ajudante `azape-maestro:apoio`; a conversa mostra a sua mensagem sem esse parágrafo.
-- **No modo Dueto, envia a segunda fase.** Na fase de plano, a sua mensagem leva um parágrafo pedindo só investigação e um plano completo. Quando o plano termina e você confirma (ou a contagem acaba), o Maestro envia como mensagem sua "Execução do plano: <a sua tarefa>", com um parágrafo pedindo que o plano acima seja executado e, se houver, o seu recado. Num agente paralelo, o agente de execução recebe a tarefa e o texto do plano escrito pelo agente de plano. A conversa mostra essas mensagens sem os parágrafos do Maestro.
-- **Troca modelo e esforço de um turno.** O hook `turn.step` aplica o modelo e o esforço escolhidos só nas requisições daquele turno. O padrão da sessão não muda.
-- **Roda um único comando.** Antes de uma tarefa na conversa, e só quando o estado do Ultracode precisa mudar, o Maestro roda `/effort ultracode` ou `/effort ultracode off`. Nenhum outro comando.
-- **Despacha agentes paralelos.** Numa tarefa paralela, inicia um agente em segundo plano do tipo `azape-maestro:<modelo>-<esforço>[-wt]` com o texto da sua tarefa e instruções fixas (trabalhar no repositório, seguir o CLAUDE.md e o AGENTS.md, não fazer commit, push nem comandos destrutivos a menos que a tarefa peça, terminar com um relatório curto e com "Pergunta para você:" quando a decisão for sua). O ajudante Haiku recebe o pedido que o modelo principal escreve para ele, mais instruções fixas de só ler, nunca alterar arquivos.
-- **Chama duas ferramentas, só quando você aperta um botão.** `SendMessage` entrega ao agente o que você escreve em "Responder ao agente" ou "Falar com o agente". `TaskStop` para um agente quando você aperta Parar. O Maestro não chama ferramentas por conta própria.
-- **Esconde os seus tipos de agente do modelo principal.** O hook `agent.offer` tira os tipos `azape-maestro:*` da lista do modelo principal, menos o ajudante Haiku, para que o modelo não inicie os agentes do Maestro sozinho.
-- **Lê.** As mensagens dos agentes que ele mesmo despachou (para mostrar atividade e saída), a configuração `ultracode` do Claude Code e as superfícies da sessão (para saber se há tela onde segurar a mensagem). Não lê arquivos nem variáveis de ambiente.
+### O que ele passa aos agentes que inicia
+
+- **Agentes de tarefa em paralelo** (`azape-maestro:<modelo>-<esforço>`, e `-wt` para worktree isolada): o texto da sua tarefa, como você enviou, mais instruções fixas em inglês (trabalhar no repositório, seguir o CLAUDE.md e o AGENTS.md, não fazer commit, push nem comandos destrutivos a menos que a tarefa peça, terminar com um relatório curto e fechar com "Pergunta para você:" quando a decisão for sua). No Dueto, o agente de execução também recebe o texto do plano escrito pelo agente de plano. Nada mais da conversa vai para eles.
+- **O ajudante Haiku** (`azape-maestro:apoio`): só o pedido que o modelo principal escreve para ele, mais instruções fixas para só ler e nunca alterar arquivos.
+- **Modo de permissão.** Todo agente é registrado com `permissionMode: 'default'`, escrito como texto fixo, sem hooks e sem servidor MCP próprio. As perguntas de permissão deles chegam a você como as de qualquer agente; o Maestro nunca responde nenhuma.
+
+### O que ele põe nas mensagens que envia
+
+O Maestro só envia uma mensagem quando reenvia uma tarefa sua que ele segurou, como mensagem sua (`$.prompt.submit` com `asUser`):
+
+- O texto que você digitou, sem mudança.
+- Com o Apoio Haiku ligado, um parágrafo fixo pedindo ao modelo que delegue a leitura em volume ao ajudante `azape-maestro:apoio`.
+- No Dueto: na fase de plano, um parágrafo fixo pedindo só investigação e um plano completo; na fase de execução, "Execução do plano: <sua tarefa>", um parágrafo fixo pedindo a execução do plano acima e, se você escreveu, o seu recado.
+
+A conversa mostra a sua mensagem sem os parágrafos do Maestro. Nada lido de arquivos, configurações ou outras sessões entra nessas mensagens.
+
+### Quais comandos ele roda, e quando
+
+Um: `/effort ultracode` ou `/effort ultracode off`, só logo antes de uma tarefa na conversa, e só quando o Ultracode que você escolheu é diferente do da sessão. Não roda nenhum outro comando.
+
+### Quais ferramentas ele chama sozinho, e quando
+
+Duas, e só quando você aperta um botão na barra. `SendMessage` entrega ao agente o que você digita em "Responder ao agente" ou "Falar com o agente". `TaskStop` para um agente quando você aperta Parar. O Maestro não chama nenhuma ferramenta por conta própria.
+
+### O que ele envia, e para onde
+
+- **Para a Haiku, pela sua própria sessão do Claude:** o texto da tarefa que você enviou (até cerca de 10.000 caracteres), para sugerir modelo e esforço; o pedido e o resultado de cada tarefa terminada, para escrever o resumo de uma linha; e, com `/maestro calibrar`, as tarefas de exemplo de `hooks/calibration.ts`. Vão como chamadas `$.model.complete` na sua conta, como qualquer outra mensagem ao Claude.
+- **Para os agentes que inicia:** o que a primeira parte lista.
+- **Para mais nenhum lugar.** O mod não faz chamada de rede, não tem servidor nem telemetria.
+
+### O que os hooks veem e mudam
+
+- `prompt.submit`: segura a tarefa que você enviou para você confirmar, e a reenvia como acima. Respostas curtas, slash commands, mensagens de outras origens e mensagens do modo voz passam sem mudança.
+- `turn.step`: aplica o modelo e o esforço que você escolheu só nas requisições daquele turno. O padrão da sessão não muda.
+- `agent.offer`: tira os tipos `azape-maestro:*` da lista do modelo principal, menos o ajudante Haiku, para o modelo não iniciar os agentes do Maestro sozinho. Não muda mais nada.
+- `agent.spawn` e `tool.call`: só observam, para mostrar a atividade de cada agente na barra; os dois devolvem `next(e)` com o evento intacto e nunca respondem uma permissão.
+- `prompt.edit` e `prompt.change`: só observam o campo de mensagem, para mostrar a sugestão enquanto você digita e reconhecer ditado; os dois passam o evento adiante sem mudança.
+- `command.run`: responde aos comandos do próprio Maestro, `/maestro` e `/maestro-run`, e a nenhum outro.
+- `ui.render`: desenha a barra acima do campo de mensagem, os cartões das tarefas e a saída dos comandos do Maestro. Nunca desenha nem responde uma pergunta de permissão ou um AskUserQuestion.
+- `session.start`, `turn.start`, `turn.complete`, `ui.message`: mantêm a lista de tarefas, o custo e o diário de diagnóstico.
+
+### O que ele lê
+
+As mensagens dos agentes que despachou (para mostrar atividade e resultado), uma chave das configurações do Claude Code (`ultracode`, lida pela chave, então o resto das suas configurações, `env` incluído, nunca é lido), as superfícies da sessão (para saber se há tela para segurar uma mensagem) e o campo onde você digita. Não lê arquivos, variáveis de ambiente nem credenciais.
+
+### Modo voz
+
+Quando uma mensagem chega falada (um áudio anexado, um bloco de voz ou ditado na mensagem, uma nota de voz no contexto do app ou, no terminal, o campo preenchido por ditado sem nenhuma tecla digitada), o Maestro sai do caminho por dez minutos, renovados a cada mensagem falada: sem contenção, sem troca de modelo, sem Dueto e sem agente paralelo, para a conversa fluir e nada ser lido duas vezes em voz alta. A barra avisa. `/maestro voz` liga ou desliga isso à mão.
 
 ## Dados e privacidade
 
