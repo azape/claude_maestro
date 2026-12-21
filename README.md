@@ -43,13 +43,13 @@ Where the message field is visible to the mod, the suggestion also appears while
 
 ### Models and effort
 
-Each model is a card with its color, cost and fit for the task. In the desktop app the whole card is clickable and highlights on hover (after one click, the arrow keys and Enter also work). In the terminal, the name on the card is the button. All four models (Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2) accept the five effort levels: low, medium, high, xhigh and max. In automatic suggestions, and when you click a card, Opus and Fable start at medium, where these models already perform best; high, xhigh, max and Ultracode only when you choose the effort yourself.
+Each model is a card with its color, cost and fit for the task. In the desktop app the whole card is clickable and highlights on hover (after one click, the arrow keys and Enter also work). In the terminal, the name on the card is the button. All four models (Haiku 5.5, Sonnet 5.6, Opus 5.6 and Fable 5.2) accept the five effort levels: low, medium, high, xhigh and max. In automatic suggestions, and when you click a card, Opus and Fable start at medium, where these models already perform best; high, xhigh, max and Ultracode only when you choose the effort yourself.
 
 **Ultracode** turns on orchestrated workflows for the task and combines with any effort level, as in Claude Code itself ("Effort stays"): Fable at high with Ultracode runs at high, with workflows on. The button sits next to the levels and shows ✓ when on; changing the level does not turn it off. Under the hood, Ultracode is a session switch that only `/effort` changes; Maestro turns it on or off before each task in the conversation, only when the state needs to change, and those lines do not show in the conversation. Parallel agents (including Worktree) do not use workflows: there the task runs without Ultracode, at the chosen effort, and a notice says so. If Ultracode is not available (it needs "dynamic workflows" on in /config and a session model that accepts it), the task runs without it, at the chosen effort, and a notice explains why.
 
 ### Haiku Support
 
-The **Apoio Haiku** button, on the right of the effort row, appears when the model is Sonnet, Opus or Fable. When on, the task runs as a pair: the chosen model reasons, decides and edits, and delegates the bulk reading to a Haiku 5.5 helper (scanning the code, reading many files or logs, querying Jira, Slack, a database or documentation, summarizing). Haiku 5.5 costs US$ 0.10 per million input tokens, against US$ 4 for Opus 5.5, and most of a task's tokens are reading.
+The **Apoio Haiku** button, on the right of the effort row, appears when the model is Sonnet, Opus or Fable. When on, the task runs as a pair: the chosen model reasons, decides and edits, and delegates the bulk reading to a Haiku 5.5 helper (scanning the code, reading many files or logs, querying Jira, Slack, a database or documentation, summarizing). Haiku 5.5 costs US$ 0.10 per million input tokens, against US$ 4 for Opus 5.6, and most of a task's tokens are reading.
 
 - The suggestion already decides whether to turn support on: the heuristic looks for signs of heavy reading (logs, tickets, "all the", several services, investigate, review) and Haiku weighs in along with the model. A focused task goes without support; a pure lookup goes entirely to Haiku.
 - The helper is the `azape-maestro:apoio` agent: Haiku 5.5, low effort, no permission to edit files. The task carries a note asking the model to delegate; in the conversation, the message shows without the note.
@@ -77,7 +77,7 @@ In the list, each phase shows as its own task ("Plano · ..." and "Execução ·
 
 Each finished task gets a one-line summary written by Haiku, shown in the list, in the details and in the agent-finished notice. The details show the cost estimated from API prices (in `hooks/models.ts`); the full list shows the cost of each finished task. `/maestro relatorio` groups the last 300 tasks by model, with and without support: how many, how many finished, average time, average cost and the savings from support. Subscriptions bill differently; use the numbers to compare models with each other.
 
-The footer says in words what is happening, for example "Respondendo com Opus 5.5, esforço high" (answering with Opus 5.5, effort high) and, afterwards, "Última resposta com Opus 5.5, esforço high" (last answer with ...).
+The footer says in words what is happening, for example "Respondendo com Opus 5.6, esforço high" (answering with Opus 5.6, effort high) and, afterwards, "Última resposta com Opus 5.6, esforço high" (last answer with ...).
 
 ### Where it runs
 
