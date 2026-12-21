@@ -588,25 +588,25 @@ async function launch($: Engine, text: string, choice: Choice, raw = text, plan:
 }
 
 async function fireHeld($: Engine, id: string) {
-  const h = await read($, heldA)
-  if (!h || h.id !== id) return
+  const hd = await read($, heldA)
+  if (!hd || hd.id !== id) return
   await update($, heldA, () => null)
   const choice = await read($, choiceA)
   const d = await read($, duetoA)
   await resetDraft($)
-  if (h.kind === 'exec') {
-    if (h.flowId) await launchExec($, h.flowId, choice)
+  if (hd.kind === 'exec') {
+    if (hd.flowId) await launchExec($, hd.flowId, choice)
     return
   }
-  await launch($, h.text, choice, h.raw ?? h.text, d.active && !d.single ? d.plan : null)
+  await launch($, hd.text, choice, hd.raw ?? hd.text, d.active && !d.single ? d.plan : null)
 }
 
 async function cancelHeld($: Engine) {
-  const h = await read($, heldA)
-  if (!h) return
+  const hd = await read($, heldA)
+  if (!hd) return
   await update($, heldA, () => null)
   await resetDraft($)
-  if (h.kind === 'exec') {
+  if (hd.kind === 'exec') {
     // O plano fica na conversa; só a execução automática é cancelada.
     await update($, flowA, () => null)
     diag($, 'dueto: execução cancelada por você')
@@ -615,14 +615,14 @@ async function cancelHeld($: Engine) {
   }
   try {
     // No terminal devolve o texto ao campo; no app desktop o campo é do app e isto é recusado.
-    await $.prompt.fill({ text: h.text, mode: 'replace' })
+    await $.prompt.fill({ text: hd.text, mode: 'replace' })
   } catch {
     // sem campo para receber o texto
   }
 }
 
 async function pauseHeld($: Engine) {
-  await update($, heldA, h => (h ? { ...h, paused: true, secondsLeft: null } : h))
+  await update($, heldA, hd => (hd ? { ...hd, paused: true, secondsLeft: null } : hd))
 }
 
 async function refineHeld($: Engine, id: string, text: string, base: Suggestion | null) {
@@ -649,8 +649,8 @@ async function refineHeld($: Engine, id: string, text: string, base: Suggestion 
     $.ui.toast('A Haiku não respondeu; vale a sugestão local. Confira o modelo antes de enviar.', { timeoutMs: 6000 })
   }
   // A contagem começa quando a barra mostra a mensagem (ver o relógio da barra).
-  await update($, heldA, h =>
-    h && h.id === id ? { ...h, thinking: false, secondsLeft: h.paused ? null : heldShown === id ? COUNTDOWN : null } : h,
+  await update($, heldA, hd =>
+    hd && hd.id === id ? { ...hd, thinking: false, secondsLeft: hd.paused ? null : heldShown === id ? COUNTDOWN : null } : hd,
   )
 }
 
@@ -972,7 +972,7 @@ async function calibrate($: Engine): Promise<string> {
     model: rows.filter(r => pick(r)?.model === r.expected).length,
     helper: rows.filter(r => pick(r) && pick(r)!.helper === r.wantHelper).length,
   })
-  const h = hits(r => r.base)
+  const hd = hits(r => r.base)
   const a = hits(r => r.ai)
   return [
     `**Calibração das sugestões** (${rows.length} tarefas)`,
@@ -986,8 +986,8 @@ async function calibrate($: Engine): Promise<string> {
         `| ${r.expected}${r.wantHelper ? ' + apoio' : ''} | ${mark(r.base, r.expected, r.wantHelper)} ${label(r.base) || 'nenhuma'} | ${r.ai ? `${mark(r.ai, r.expected, r.wantHelper)} ${label(r.ai)}` : r.aiNote} | ${clip(r.task, 70)} |`,
     ),
     '',
-    `Modelo: heurística acertou ${h.model} de ${rows.length}; Haiku acertou ${a.model} de ${rows.length}.`,
-    `Apoio Haiku: heurística acertou ${h.helper} de ${rows.length}; Haiku acertou ${a.helper} de ${rows.length}.`,
+    `Modelo: heurística acertou ${hd.model} de ${rows.length}; Haiku acertou ${a.model} de ${rows.length}.`,
+    `Apoio Haiku: heurística acertou ${hd.helper} de ${rows.length}; Haiku acertou ${a.helper} de ${rows.length}.`,
   ].join('\n')
 }
 
@@ -1097,7 +1097,7 @@ export const register: Register = on => {
     }
     // Uma contenção que ficou do módulo anterior: a análise da Haiku se perdeu com ele.
     const stale = await read($, heldA)
-    if (stale?.thinking) await update($, heldA, h => (h ? { ...h, thinking: false } : h))
+    if (stale?.thinking) await update($, heldA, hd => (hd ? { ...hd, thinking: false } : hd))
     diag(
       $,
       `session.start maestro ${VERSION} cc ${engineV} superfície ${e.surface ?? 'nenhuma'} tela ${uiKnown ? 'sim' : 'não'}` +
@@ -1123,7 +1123,7 @@ export const register: Register = on => {
     const oldFlow: Flow | null = await read($, flowA)
     if (oldFlow && Date.now() - oldFlow.at > FLOW_STALE_MS) {
       await update($, flowA, () => null)
-      await update($, heldA, h => (h?.kind === 'exec' ? null : h))
+      await update($, heldA, hd => (hd?.kind === 'exec' ? null : hd))
     }
     await update($, confirmA, () => true)
     if ((await $.store.get('confirm')) === false) {
@@ -1137,13 +1137,12 @@ export const register: Register = on => {
       // sem leitura de configurações
     }
 
-    const jobs: Promise<unknown>[] = []
+    // Cada agente é registrado com o objeto escrito na própria chamada e o modo de
+    // permissão fixo no padrão: as perguntas de permissão dele ficam sempre com você.
     for (const m of MODELS) {
       for (const effort of m.efforts) {
-        // Dois registros escritos por extenso (sem montar o objeto), com o modo de
-        // permissão fixo no padrão: as perguntas de permissão do agente ficam com você.
-        jobs.push(
-          $.agent.register({
+        try {
+          await $.agent.register({
             name: agentType(m.id, effort, false),
             description: `Maestro: ${m.name} com esforço ${effort}`,
             prompt: AGENT_PROMPT,
@@ -1153,10 +1152,8 @@ export const register: Register = on => {
             permissionMode: 'default',
             // Em segundo plano ninguém vê o diálogo: a pergunta vai no texto final.
             disallowedTools: ['AskUserQuestion'],
-          }).catch(() => undefined),
-        )
-        jobs.push(
-          $.agent.register({
+          })
+          await $.agent.register({
             name: agentType(m.id, effort, true),
             description: `Maestro: ${m.name} com esforço ${effort} em worktree isolada`,
             prompt: AGENT_PROMPT,
@@ -1166,23 +1163,26 @@ export const register: Register = on => {
             permissionMode: 'default',
             disallowedTools: ['AskUserQuestion'],
             isolation: 'worktree',
-          }).catch(() => undefined),
-        )
+          })
+        } catch {
+          // o registro de um tipo falhou: os outros seguem
+        }
       }
     }
-    jobs.push(
-      $.agent.register({
-          name: HELPER_TYPE,
-          description:
-            'Haiku 5.5 support agent (fast and cheap). Use it only when the user message carries the "[Maestro: apoio Haiku ligado]" note: delegate reading-heavy work to it (searching the codebase, reading many files or logs, querying Jira, Slack, databases or docs, summarizing). It never edits files.',
-          prompt: HELPER_PROMPT,
-          model: 'haiku',
-          effort: 'low',
-          permissionMode: 'default',
-          disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'Agent'],
-        }).catch(() => undefined),
-    )
-    await Promise.all(jobs)
+    try {
+      await $.agent.register({
+        name: HELPER_TYPE,
+        description:
+          'Haiku 5.5 support agent (fast and cheap). Use it only when the user message carries the "[Maestro: apoio Haiku ligado]" note: delegate reading-heavy work to it (searching the codebase, reading many files or logs, querying Jira, Slack, databases or docs, summarizing). It never edits files.',
+        prompt: HELPER_PROMPT,
+        model: 'haiku',
+        effort: 'low',
+        permissionMode: 'default',
+        disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'Agent'],
+      })
+    } catch {
+      // sem o ajudante, o Apoio Haiku fica indisponível
+    }
 
     // A barra pode ter sido montada antes de o mod carregar: pede o redesenho algumas vezes.
     for (const ms of [300, 1200, 3000, 8000]) $.clock.after(ms, () => $.ui.invalidate('ui.render'))
@@ -1192,19 +1192,19 @@ export const register: Register = on => {
       void (async () => {
         const tasks = await read($, tasksA)
         if (tasks.some(isLive)) await update($, nowA, () => Date.now())
-        const h = await read($, heldA)
-        if (h && !h.thinking && !h.paused) {
-          if (h.secondsLeft === null) {
+        const hd = await read($, heldA)
+        if (hd && !hd.thinking && !hd.paused) {
+          if (hd.secondsLeft === null) {
             // Ainda sem contagem: começa quando a barra desenhou a mensagem; sem barra por
             // muito tempo (tela que nunca conectou), envia com a sugestão para não travar.
-            if (heldShown === h.id) await update($, heldA, x => (x && x.id === h.id ? { ...x, secondsLeft: COUNTDOWN } : x))
-            else if ((await $.clock.now()) - (h.since ?? 0) > HELD_BLIND_MS) {
+            if (heldShown === hd.id) await update($, heldA, x => (x && x.id === hd.id ? { ...x, secondsLeft: COUNTDOWN } : x))
+            else if ((await $.clock.now()) - (hd.since ?? 0) > HELD_BLIND_MS) {
               diag($, 'segurada sem barra por 45 s: enviada com a sugestão')
-              await fireHeld($, h.id)
+              await fireHeld($, hd.id)
               $.ui.toast('A barra do Maestro não apareceu; a tarefa seguiu com o modelo sugerido.', { timeoutMs: 8000 })
             }
-          } else if (h.secondsLeft <= 1) await fireHeld($, h.id)
-          else await update($, heldA, x => (x && x.id === h.id ? { ...x, secondsLeft: h.secondsLeft! - 1 } : x))
+          } else if (hd.secondsLeft <= 1) await fireHeld($, hd.id)
+          else await update($, heldA, x => (x && x.id === hd.id ? { ...x, secondsLeft: hd.secondsLeft! - 1 } : x))
         }
       })().catch(() => undefined)
     })
@@ -2417,7 +2417,7 @@ export const register: Register = on => {
       if (heldShown !== held.id) {
         heldShown = held.id
         if (!held.thinking && !held.paused && held.secondsLeft === null)
-          $.clock.after(50, () => void update($, heldA, h => (h && h.id === held.id && h.secondsLeft === null && !h.paused ? { ...h, secondsLeft: COUNTDOWN } : h)))
+          $.clock.after(50, () => void update($, heldA, hd => (hd && hd.id === held.id && hd.secondsLeft === null && !hd.paused ? { ...hd, secondsLeft: COUNTDOWN } : hd)))
       }
     } else heldShown = null
     const left = held && held.secondsLeft !== null ? held.secondsLeft : held?.thinking ? 0 : COUNTDOWN
@@ -2687,7 +2687,7 @@ export const register: Register = on => {
                 <Box flexDirection="row" gap={2} alignItems="center">
                   {twoPhase && !execHeld && pill(dueto.plan.model, planEffort, 'pill-hp')}
                   {twoPhase && !execHeld && <Text color={DUO} bold>→</Text>}
-                  {pill(choice.model, execEffort, 'pill-h', ultra && route !== 'agent', choice.helper)}
+                  {pill(choice.model, execEffort, 'pill-hd', ultra && route !== 'agent', choice.helper)}
                   {!narrow && <Text dimColor>{heldDest}</Text>}
                   {!tiny && <Box flexDirection="row">
                     <Text color={heldColor}>{'━'.repeat(twoPhase && !execHeld ? Math.ceil(left / 2) : left)}</Text>
